@@ -1,133 +1,169 @@
-# variables configured in form:
-$user = $datasource.user
-$blnmail = [System.Convert]::ToBoolean($datasource.blnMail)
-$blnupn = [System.Convert]::ToBoolean($datasource.blnUPN)
-$newMailAddress = $datasource.newMail
-$newUserPrincipalName = $datasource.newUPN
-$searchUpperCaseEmail = $newMailAddress
-$searchLowerCaseEmail = $newMailAddress
-$searchUpperCaseUPN = $newUserPrincipalName
-$searchLowerCaseUPN = $newUserPrincipalName
+#######################################################################
+# Template: HelloID SA Powershell data source
+# Name:     ad-afas-account-update-upn-email | AD-AFAS-account-update-upn-email-validation
+# Date:     04-12-2026
+#######################################################################
+
+# For basic information about powershell data sources see:
+# https://docs.helloid.com/en/service-automation/dynamic-forms/data-sources/powershell-data-sources/add,-edit,-or-remove-a-powershell-data-source.html#add-a-powershell-data-source
+
+# Service automation variables:
+# https://docs.helloid.com/en/service-automation/service-automation-variables/service-automation-variable-reference.html
+
+#region init
+
+$VerbosePreference = "SilentlyContinue"
+$InformationPreference = "Continue"
+$WarningPreference = "Continue"
+
 $outputText = [System.Collections.Generic.List[PSCustomObject]]::new()
 
-# Global variables
-$searchOUs = $ADusersSearchOU
+# global variables (Automation --> Variable library):
+$searchOUs = $AdUsersSearchOu
 
-# Fixed values
-$propertiesToSelect = @(                    
+# variables configured in form:
+$adObjectGuid = $dataSource.user.ObjectGuid
+$upnCurrent = $dataSource.user.UserPrincipalName
+$mailCurrent = $dataSource.user.mail
+
+$changeUpn = [System.Convert]::ToBoolean($dataSource.blnUPN)
+$upnNew = $dataSource.newUPN
+$changeMail = [System.Convert]::ToBoolean($dataSource.blnMail)
+$mailNew = $dataSource.newMail
+
+# Properties to select from Active Directory
+$propertiesToSelect = @(
     "SamAccountName",
     "mail",
     "Name",
     "DisplayName",
     "UserPrincipalName",
-    "Enabled", 
+    "ProxyAddresses",
+    "Enabled",
     "ObjectGuid"
-) # Properties to select from Microsoft AD, comma separated
+)
 
-# Set debug logging
-$VerbosePreference = "SilentlyContinue"
-$InformationPreference = "Continue"
-$WarningPreference = "Continue"
+#endregion init
 
 #region lookup
 try {
     $actionMessage = "validating new UPN and mail values"
 
-    if ($blnupn -and ([string]::IsNullOrWhiteSpace($newUserPrincipalName) -or ($user.UserPrincipalName -eq $newUserPrincipalName))) {
-        Write-information "UPN [$($user.userPrincipalName)]for user [$($user.userPrincipalName)] with objectguid [$($user.ObjectGuid)] has not been changed"
+    if (-not ($changeMail -or $changeUpn)) {
+        $outputText.Add([PSCustomObject]@{
+                Message  = "Neither UPN nor mail change selected"
+                IsError  = $true
+                Property = "UPN/Email"
+            })
     }
-    if ($blnmail -and ([string]::IsNullOrWhiteSpace($newMailAddress) -or ($user.mail -eq $newMailAddress))) {
-        Write-information "Mail [$($user.mail)] for user [$($user.mail)] with objectguid [$($user.ObjectGuid)] has not been changed"
+
+    # Case-sensitive, so a change of only the casing is allowed
+    if ($changeUpn -and [string]::IsNullOrWhiteSpace($upnNew)) {
+        $outputText.Add([PSCustomObject]@{
+                Message  = "UPN [$upnCurrent] is empty"
+                IsError  = $true
+                Property = "UPN"
+            })
+    }
+    elseif ($changeUpn -and $upnCurrent -ceq $upnNew) {
+        $outputText.Add([PSCustomObject]@{
+                Message  = "UPN [$upnCurrent] not changed"
+                IsError  = $true
+                Property = "UPN"
+            })
+    }
+
+    if ($changeMail -and [string]::IsNullOrWhiteSpace($mailNew)) {
+        $outputText.Add([PSCustomObject]@{
+                Message  = "Email [$mailCurrent] is empty"
+                IsError  = $true
+                Property = "Email"
+            })
+    }
+    elseif ($changeMail -and $mailCurrent -ceq $mailNew) {
+        $outputText.Add([PSCustomObject]@{
+                Message  = "Email [$mailCurrent] not changed"
+                IsError  = $true
+                Property = "Email"
+            })
     }
 
     $actionMessage = "checking AD for uniqueness"
 
-    $filter = "(ObjectGuid -ne '$($user.ObjectGuid)')"
-
     $filterParts = @()
-
-    if ($blnmail -and -not [string]::IsNullOrWhiteSpace($newMailAddress)) {
-        $filterParts += "(mail -eq '$newMailAddress' -or ProxyAddresses -eq 'SMTP:$($newMailAddress.ToUpperInvariant())' -or ProxyAddresses -eq 'smtp:$($newMailAddress.ToLowerInvariant())')"
+    if ($changeMail -and -not [string]::IsNullOrWhiteSpace($mailNew)) {
+        $filterParts += "(mail -eq '$mailNew' -or ProxyAddresses -eq 'SMTP:$mailNew' -or ProxyAddresses -eq 'smtp:$mailNew')"
+    }
+    if ($changeUpn -and -not [string]::IsNullOrWhiteSpace($upnNew)) {
+        $filterParts += "(UserPrincipalName -eq '$upnNew' -or ProxyAddresses -eq 'SMTP:$upnNew' -or ProxyAddresses -eq 'smtp:$upnNew')"
     }
 
-    if ($blnupn -and -not [string]::IsNullOrWhiteSpace($newUserPrincipalName)) {
-        $filterParts += "(UserPrincipalName -eq '$newUserPrincipalName' -or ProxyAddresses -eq 'SMTP:$($newUserPrincipalName.ToUpperInvariant())' -or ProxyAddresses -eq 'smtp:$($newUserPrincipalName.ToLowerInvariant())')"
-    }
+    $users = @()
+    if ($filterParts.Count -gt 0 -and -not ($outputText.IsError -contains $true)) {
+        $filter = "(ObjectGuid -ne '$adObjectGuid') -and (" + ($filterParts -join ' -or ') + ")"
+        Write-Information "SearchBase: $searchOUs"
 
-    if ($filterParts.Count -eq 0) {
-        # Nothing to validate for uniqueness
-        $filter = "(ObjectGuid -ne '$($user.ObjectGuid)')"
-        # Optional: skip Get-ADUser and return Valid directly
-    }
-    else {
-        $filter = "(ObjectGuid -ne '$($user.ObjectGuid)') -and (" + ($filterParts -join ' -or ') + ")"
-    }
-
-    Write-Information "SearchBase: $searchOUs"
-    
-    $ous = $searchOUs -split ';'
-    $users = foreach ($item in $ous) {
-        $getAdUsersSplatParams = @{
-            Filter      = $filter
-            Properties  = $propertiesToSelect
-            SearchBase  = $item
-            Verbose     = $false
-            ErrorAction = 'Stop'
+        $ous = $searchOUs -split ';'
+        $users = foreach ($item in $ous) {
+            $getAdUsersSplatParams = @{
+                Filter      = $filter
+                Properties  = $propertiesToSelect
+                SearchBase  = $item
+                Verbose     = $false
+                ErrorAction = 'Stop'
+            }
+            Get-AdUser @getAdUsersSplatParams | Select-Object -Property $propertiesToSelect
         }
-        Get-AdUser @getAdUsersSplatParams | Select-Object -Property $propertiesToSelect
     }
+    Write-Information "Result count: $(@($users).Count)"
 
-    #region Sorting user object(s)
-    $users = $users | Sort-Object -Property DisplayName
-    $resultCount = @($users).Count
-    Write-Information "Result count: $resultCount"
-
-    foreach ($user in $users) {
-        if ($user.UserPrincipalName -eq $newUserPrincipalName -and $blnupn) {
+    foreach ($record in $users) {
+        if ($changeUpn -and $record.UserPrincipalName -eq $upnNew) {
             $outputText.Add([PSCustomObject]@{
-                    Message  = "UPN [$newUserPrincipalName] not unique, found on [$($user.Name)]"
+                    Message  = "UPN [$upnNew] not unique, found on [$($record.Name)]"
                     IsError  = $true
                     Property = "UPN"
                 })
         }
-        if ($user.mail -eq $newMailAddress -and $blnmail) {
+        if ($changeMail -and $record.mail -eq $mailNew) {
             $outputText.Add([PSCustomObject]@{
-                    Message  = "Email [$newMailAddress] not unique, found on [$($user.Name)]"
+                    Message  = "Email [$mailNew] not unique, found on [$($record.Name)]"
                     IsError  = $true
                     Property = "Email"
                 })
         }
-        elseif (($user.ProxyAddresses -eq "SMTP:$newUserPrincipalName") -or ($record.ProxyAddresses -eq "smtp:$newUserPrincipalName") -and $blnupn) {
+        # The PowerShell -eq comparison is case-insensitive, so it matches both SMTP: and smtp:
+        if ($changeUpn -and $record.ProxyAddresses -eq "smtp:$upnNew") {
             $outputText.Add([PSCustomObject]@{
-                    Message  = "ProxyAddress [$newUserPrincipalName] not unique, found on [$($user.Name)]"
+                    Message  = "ProxyAddress [$upnNew] not unique, found on [$($record.Name)]"
                     IsError  = $true
                     Property = "ProxyAddress"
                 })
         }
-        elseif (($user.ProxyAddresses -eq "SMTP:$newMailAddress") -or ($record.ProxyAddresses -eq "smtp:$newMailAddress") -and $blnmail) {
+        if ($changeMail -and $record.ProxyAddresses -eq "smtp:$mailNew") {
             $outputText.Add([PSCustomObject]@{
-                    Message  = "ProxyAddress [$newMailAddress] not unique, found on [$($user.Name)]"
+                    Message  = "ProxyAddress [$mailNew] not unique, found on [$($record.Name)]"
                     IsError  = $true
                     Property = "ProxyAddress"
                 })
         }
     }
 
-    if ($outputText.isError -contains - $true) {
+    if ($outputText.IsError -contains $true) {
         $outputMessage = "Invalid"
     }
     else {
         $outputMessage = "Valid"
-        if ($blnupn) {
+        if ($changeUpn) {
             $outputText.Add([PSCustomObject]@{
-                    Message  = "UPN [$newUserPrincipalName] unique"
+                    Message  = "UPN [$upnNew] unique"
                     IsError  = $false
                     Property = "UPN"
                 })
         }
-        if ($blnmail) {
+        if ($changeMail) {
             $outputText.Add([PSCustomObject]@{
-                    Message  = "Email [$newMailAddress] unique"
+                    Message  = "Email [$mailNew] unique"
                     IsError  = $false
                     Property = "Email"
                 })
@@ -138,7 +174,7 @@ try {
         $outputMessage += "`n" + $($text.Message)
     }
 
-    Write-Output $outputMessage  
+    Write-Output $outputMessage
 }
 catch {
     $ex = $PSItem
@@ -146,3 +182,4 @@ catch {
     Write-Error "Error $($actionMessage). Error: $($ex.Exception.Message)"
 }
 #endregion lookup
+

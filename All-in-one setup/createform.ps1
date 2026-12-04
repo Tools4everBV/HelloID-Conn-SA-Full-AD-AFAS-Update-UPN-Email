@@ -28,25 +28,21 @@ $tmpName = @'
 AFASClientId
 '@ 
 $tmpValue = "" 
-$globalHelloIDVariables.Add([PSCustomObject]@{name = $tmpName; value = $tmpValue; secret = "False"});
+$globalHelloIDVariables.Add([PSCustomObject]@{name = $tmpName; value = $tmpValue; secret = "True"});
 
 #Global variable #3 >> AFASBaseUrl
 $tmpName = @'
 AFASBaseUrl
 '@ 
-$tmpValue = @'
-https://<CUSTOMER>.afas.online/profitrestservices
-'@
-$globalHelloIDVariables.Add([PSCustomObject]@{name = $tmpName; value = $tmpValue; secret = "False"});
+$tmpValue = "" 
+$globalHelloIDVariables.Add([PSCustomObject]@{name = $tmpName; value = $tmpValue; secret = "True"});
 
 #Global variable #4 >> AdUsersSearchOu
 $tmpName = @'
 AdUsersSearchOu
 '@ 
-$tmpValue = @'
-OU=Users,OU=enyoi,DC=enyoi,DC=local;OU=UsersLite,OU=enyoi,DC=enyoi,DC=local
-'@ 
-$globalHelloIDVariables.Add([PSCustomObject]@{name = $tmpName; value = $tmpValue; secret = "False"});
+$tmpValue = "" 
+$globalHelloIDVariables.Add([PSCustomObject]@{name = $tmpName; value = $tmpValue; secret = "True"});
 
 
 #make sure write-information logging is visual
@@ -346,185 +342,34 @@ foreach ($item in $globalHelloIDVariables) {
 
 
 <# Begin: HelloID Data sources #>
-<# Begin: DataSource "ad-afas-account-update-upn-email | AD-AFAS-account-update-upn-email-validation" #>
+<# Begin: DataSource "ad-afas-account-update-upn-email | AD-Get-Active-Users-DisplayName-Mail-Name-UserprincipalName" #>
 $tmpPsScript = @'
-# variables configured in form:
-$user = $datasource.user
-$blnmail = [System.Convert]::ToBoolean($datasource.blnMail)
-$blnupn = [System.Convert]::ToBoolean($datasource.blnUPN)
-$newMailAddress = $datasource.newMail
-$newUserPrincipalName = $datasource.newUPN
-$searchUpperCaseEmail = $newMailAddress
-$searchLowerCaseEmail = $newMailAddress
-$searchUpperCaseUPN = $newUserPrincipalName
-$searchLowerCaseUPN = $newUserPrincipalName
-$outputText = [System.Collections.Generic.List[PSCustomObject]]::new()
+#######################################################################
+# Template: HelloID SA Powershell data source
+# Name:     ad-afas-account-update-upn-email | AD-Get-Active-Users-DisplayName-Mail-Name-UserprincipalName
+# Date:     04-12-2026
+#######################################################################
 
-# Global variables
-$searchOUs = $ADusersSearchOU
+# For basic information about powershell data sources see:
+# https://docs.helloid.com/en/service-automation/dynamic-forms/data-sources/powershell-data-sources/add,-edit,-or-remove-a-powershell-data-source.html#add-a-powershell-data-source
 
-# Fixed values
-$propertiesToSelect = @(                    
-    "SamAccountName",
-    "mail",
-    "Name",
-    "DisplayName",
-    "UserPrincipalName",
-    "Enabled", 
-    "ObjectGuid"
-) # Properties to select from Microsoft AD, comma separated
+# Service automation variables:
+# https://docs.helloid.com/en/service-automation/service-automation-variables/service-automation-variable-reference.html
 
-# Set debug logging
+#region init
+
 $VerbosePreference = "SilentlyContinue"
 $InformationPreference = "Continue"
 $WarningPreference = "Continue"
 
-#region lookup
-try {
-    $actionMessage = "validating new UPN and mail values"
-
-    if ($blnupn -and ([string]::IsNullOrWhiteSpace($newUserPrincipalName) -or ($user.UserPrincipalName -eq $newUserPrincipalName))) {
-        Write-information "UPN [$($user.userPrincipalName)]for user [$($user.userPrincipalName)] with objectguid [$($user.ObjectGuid)] has not been changed"
-    }
-    if ($blnmail -and ([string]::IsNullOrWhiteSpace($newMailAddress) -or ($user.mail -eq $newMailAddress))) {
-        Write-information "Mail [$($user.mail)] for user [$($user.mail)] with objectguid [$($user.ObjectGuid)] has not been changed"
-    }
-
-    $actionMessage = "checking AD for uniqueness"
-
-    $filter = "(ObjectGuid -ne '$($user.ObjectGuid)')"
-
-    $filterParts = @()
-
-    if ($blnmail -and -not [string]::IsNullOrWhiteSpace($newMailAddress)) {
-        $filterParts += "(mail -eq '$newMailAddress' -or ProxyAddresses -eq 'SMTP:$($newMailAddress.ToUpperInvariant())' -or ProxyAddresses -eq 'smtp:$($newMailAddress.ToLowerInvariant())')"
-    }
-
-    if ($blnupn -and -not [string]::IsNullOrWhiteSpace($newUserPrincipalName)) {
-        $filterParts += "(UserPrincipalName -eq '$newUserPrincipalName' -or ProxyAddresses -eq 'SMTP:$($newUserPrincipalName.ToUpperInvariant())' -or ProxyAddresses -eq 'smtp:$($newUserPrincipalName.ToLowerInvariant())')"
-    }
-
-    if ($filterParts.Count -eq 0) {
-        # Nothing to validate for uniqueness
-        $filter = "(ObjectGuid -ne '$($user.ObjectGuid)')"
-        # Optional: skip Get-ADUser and return Valid directly
-    }
-    else {
-        $filter = "(ObjectGuid -ne '$($user.ObjectGuid)') -and (" + ($filterParts -join ' -or ') + ")"
-    }
-
-    Write-Information "SearchBase: $searchOUs"
-    
-    $ous = $searchOUs -split ';'
-    $users = foreach ($item in $ous) {
-        $getAdUsersSplatParams = @{
-            Filter      = $filter
-            Properties  = $propertiesToSelect
-            SearchBase  = $item
-            Verbose     = $false
-            ErrorAction = 'Stop'
-        }
-        Get-AdUser @getAdUsersSplatParams | Select-Object -Property $propertiesToSelect
-    }
-
-    #region Sorting user object(s)
-    $users = $users | Sort-Object -Property DisplayName
-    $resultCount = @($users).Count
-    Write-Information "Result count: $resultCount"
-
-    foreach ($user in $users) {
-        if ($user.UserPrincipalName -eq $newUserPrincipalName -and $blnupn) {
-            $outputText.Add([PSCustomObject]@{
-                    Message  = "UPN [$newUserPrincipalName] not unique, found on [$($user.Name)]"
-                    IsError  = $true
-                    Property = "UPN"
-                })
-        }
-        if ($user.mail -eq $newMailAddress -and $blnmail) {
-            $outputText.Add([PSCustomObject]@{
-                    Message  = "Email [$newMailAddress] not unique, found on [$($user.Name)]"
-                    IsError  = $true
-                    Property = "Email"
-                })
-        }
-        elseif (($user.ProxyAddresses -eq "SMTP:$newUserPrincipalName") -or ($record.ProxyAddresses -eq "smtp:$newUserPrincipalName") -and $blnupn) {
-            $outputText.Add([PSCustomObject]@{
-                    Message  = "ProxyAddress [$newUserPrincipalName] not unique, found on [$($user.Name)]"
-                    IsError  = $true
-                    Property = "ProxyAddress"
-                })
-        }
-        elseif (($user.ProxyAddresses -eq "SMTP:$newMailAddress") -or ($record.ProxyAddresses -eq "smtp:$newMailAddress") -and $blnmail) {
-            $outputText.Add([PSCustomObject]@{
-                    Message  = "ProxyAddress [$newMailAddress] not unique, found on [$($user.Name)]"
-                    IsError  = $true
-                    Property = "ProxyAddress"
-                })
-        }
-    }
-
-    if ($outputText.isError -contains - $true) {
-        $outputMessage = "Invalid"
-    }
-    else {
-        $outputMessage = "Valid"
-        if ($blnupn) {
-            $outputText.Add([PSCustomObject]@{
-                    Message  = "UPN [$newUserPrincipalName] unique"
-                    IsError  = $false
-                    Property = "UPN"
-                })
-        }
-        if ($blnmail) {
-            $outputText.Add([PSCustomObject]@{
-                    Message  = "Email [$newMailAddress] unique"
-                    IsError  = $false
-                    Property = "Email"
-                })
-        }
-    }
-
-    foreach ($text in $outputText) {
-        $outputMessage += "`n" + $($text.Message)
-    }
-
-    Write-Output $outputMessage  
-}
-catch {
-    $ex = $PSItem
-    Write-Warning "Error at Line [$($ex.InvocationInfo.ScriptLineNumber)]: $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)"
-    Write-Error "Error $($actionMessage). Error: $($ex.Exception.Message)"
-}
-#endregion lookup
-'@ 
-$tmpModel = @'
-[{"key":"output","type":0}]
-'@ 
-$tmpInput = @'
-[{"description":null,"translateDescription":false,"inputFieldType":1,"key":"newUPN","type":0,"options":0},{"description":null,"translateDescription":false,"inputFieldType":1,"key":"newMail","type":0,"options":0},{"description":null,"translateDescription":false,"inputFieldType":1,"key":"blnMail","type":0,"options":0},{"description":null,"translateDescription":false,"inputFieldType":1,"key":"blnUPN","type":0,"options":0},{"description":null,"translateDescription":false,"inputFieldType":1,"key":"user","type":0,"options":0}]
-'@ 
-$dataSourceGuid_1 = [PSCustomObject]@{} 
-$dataSourceGuid_1_Name = @'
-ad-afas-account-update-upn-email | AD-AFAS-account-update-upn-email-validation
-'@ 
-Invoke-HelloIDDatasource -DatasourceName $dataSourceGuid_1_Name -DatasourceType "4" -DatasourceInput $tmpInput -DatasourcePsScript $tmpPsScript -DatasourceModel $tmpModel -DataSourceRunInCloud "False" -returnObject ([Ref]$dataSourceGuid_1) 
-<# End: DataSource "ad-afas-account-update-upn-email | AD-AFAS-account-update-upn-email-validation" #>
-
-<# Begin: DataSource "ad-afas-account-update-upn-email | AD-Get-Active-Users-DisplayName-Mail-Name-UserprincipalName" #>
-$tmpPsScript = @'
-# Variables configured in form
-$searchValue = $dataSource.searchUser
-if ($searchValue -eq "*") {
-    $filter = "Name -like '*'"
-}
-else {
-    $filter = "Name -like '*$searchValue*' -or DisplayName -like '*$searchValue*' -or userPrincipalName -like '*$searchValue*' -or mail -like '*$searchValue*'"
-}
-# Global variables
+# global variables (Automation --> Variable library):
 $searchOUs = $AdUsersSearchOu
 
-# Fixed values
-$propertiesToSelect = @(                    
+# variables configured in form:
+$searchValue = $dataSource.searchUser
+
+# Properties to select from Active Directory
+$propertiesToSelect = @(
     "SamAccountName",
     "DisplayName",
     "UserPrincipalName",
@@ -532,53 +377,55 @@ $propertiesToSelect = @(
     "ObjectGuid",
     "EmployeeID",
     "ProxyAddresses"
-) # Properties to select from Microsoft AD, comma separated
+)
 
-# Set debug logging
-$VerbosePreference = "SilentlyContinue"
-$InformationPreference = "Continue"
-$WarningPreference = "Continue"
+#endregion init
 
+#region lookup
 try {
-    #region Searching user
-    $actionMessage = "searching AD account(s) with the value entered [$($searchValue)]"
+    $actionMessage = "searching AD account(s) with the value entered [$searchValue]"
 
-    if ([String]::IsNullOrEmpty($searchValue) -eq $true) {
+    if ([string]::IsNullOrEmpty($searchValue)) {
         return
     }
+
+    if ($searchValue -eq "*") {
+        $filter = "Name -like '*'"
+    }
     else {
-        Write-Information "SearchQuery: $searchQuery"
-        Write-Information "SearchBase: $searchOUs"
-         
-        $ous = $searchOUs -split ';'
-        $users = foreach ($item in $ous) {
-            $getAdUsersSplatParams = @{
-                Filter      = $filter
-                Searchbase  = $item
-                Properties  = $propertiesToSelect
-                Verbose     = $False
-                ErrorAction = "Stop"
-            }
-            Get-AdUser @getAdUsersSplatParams | Select-Object -Property $propertiesToSelect
+        $filter = "Name -like '*$searchValue*' -or DisplayName -like '*$searchValue*' -or userPrincipalName -like '*$searchValue*' -or mail -like '*$searchValue*'"
+    }
+
+    Write-Information "SearchQuery: $filter"
+    Write-Information "SearchBase: $searchOUs"
+
+    $ous = $searchOUs -split ';'
+    $users = foreach ($item in $ous) {
+        $getAdUsersSplatParams = @{
+            Filter      = $filter
+            Searchbase  = $item
+            Properties  = $propertiesToSelect
+            Verbose     = $false
+            ErrorAction = "Stop"
         }
-         
-        $users = $users | Sort-Object -Property DisplayName
-        $resultCount = @($users).Count
-        Write-Information "Result count: $resultCount"
-         
-        if ($resultCount -gt 0) {
-            foreach ($user in $users) {
-                Write-Output $user
-            }
-        }
+        Get-AdUser @getAdUsersSplatParams | Select-Object -Property $propertiesToSelect
+    }
+
+    $users = $users | Sort-Object -Property DisplayName
+    Write-Information "Result count: $(@($users).Count)"
+
+    # Send results to HelloID
+    foreach ($user in $users) {
+        Write-Output $user
     }
 }
 catch {
     $ex = $PSItem
     Write-Warning "Error at Line [$($ex.InvocationInfo.ScriptLineNumber)]: $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)"
     Write-Error "Error $($actionMessage). Error: $($ex.Exception.Message)"
-    # exit # use when using multiple try/catch and the script must stop
 }
+#endregion lookup
+
 '@ 
 $tmpModel = @'
 [{"key":"SamAccountName","type":0},{"key":"DisplayName","type":0},{"key":"UserPrincipalName","type":0},{"key":"mail","type":0},{"key":"ObjectGuid","type":0}]
@@ -592,6 +439,207 @@ ad-afas-account-update-upn-email | AD-Get-Active-Users-DisplayName-Mail-Name-Use
 '@ 
 Invoke-HelloIDDatasource -DatasourceName $dataSourceGuid_0_Name -DatasourceType "4" -DatasourceInput $tmpInput -DatasourcePsScript $tmpPsScript -DatasourceModel $tmpModel -DataSourceRunInCloud "False" -returnObject ([Ref]$dataSourceGuid_0) 
 <# End: DataSource "ad-afas-account-update-upn-email | AD-Get-Active-Users-DisplayName-Mail-Name-UserprincipalName" #>
+
+<# Begin: DataSource "ad-afas-account-update-upn-email | AD-AFAS-account-update-upn-email-validation" #>
+$tmpPsScript = @'
+#######################################################################
+# Template: HelloID SA Powershell data source
+# Name:     ad-afas-account-update-upn-email | AD-AFAS-account-update-upn-email-validation
+# Date:     04-12-2026
+#######################################################################
+
+# For basic information about powershell data sources see:
+# https://docs.helloid.com/en/service-automation/dynamic-forms/data-sources/powershell-data-sources/add,-edit,-or-remove-a-powershell-data-source.html#add-a-powershell-data-source
+
+# Service automation variables:
+# https://docs.helloid.com/en/service-automation/service-automation-variables/service-automation-variable-reference.html
+
+#region init
+
+$VerbosePreference = "SilentlyContinue"
+$InformationPreference = "Continue"
+$WarningPreference = "Continue"
+
+$outputText = [System.Collections.Generic.List[PSCustomObject]]::new()
+
+# global variables (Automation --> Variable library):
+$searchOUs = $AdUsersSearchOu
+
+# variables configured in form:
+$adObjectGuid = $dataSource.user.ObjectGuid
+$upnCurrent = $dataSource.user.UserPrincipalName
+$mailCurrent = $dataSource.user.mail
+
+$changeUpn = [System.Convert]::ToBoolean($dataSource.blnUPN)
+$upnNew = $dataSource.newUPN
+$changeMail = [System.Convert]::ToBoolean($dataSource.blnMail)
+$mailNew = $dataSource.newMail
+
+# Properties to select from Active Directory
+$propertiesToSelect = @(
+    "SamAccountName",
+    "mail",
+    "Name",
+    "DisplayName",
+    "UserPrincipalName",
+    "ProxyAddresses",
+    "Enabled",
+    "ObjectGuid"
+)
+
+#endregion init
+
+#region lookup
+try {
+    $actionMessage = "validating new UPN and mail values"
+
+    if (-not ($changeMail -or $changeUpn)) {
+        $outputText.Add([PSCustomObject]@{
+                Message  = "Neither UPN nor mail change selected"
+                IsError  = $true
+                Property = "UPN/Email"
+            })
+    }
+
+    # Case-sensitive, so a change of only the casing is allowed
+    if ($changeUpn -and [string]::IsNullOrWhiteSpace($upnNew)) {
+        $outputText.Add([PSCustomObject]@{
+                Message  = "UPN [$upnCurrent] is empty"
+                IsError  = $true
+                Property = "UPN"
+            })
+    }
+    elseif ($changeUpn -and $upnCurrent -ceq $upnNew) {
+        $outputText.Add([PSCustomObject]@{
+                Message  = "UPN [$upnCurrent] not changed"
+                IsError  = $true
+                Property = "UPN"
+            })
+    }
+
+    if ($changeMail -and [string]::IsNullOrWhiteSpace($mailNew)) {
+        $outputText.Add([PSCustomObject]@{
+                Message  = "Email [$mailCurrent] is empty"
+                IsError  = $true
+                Property = "Email"
+            })
+    }
+    elseif ($changeMail -and $mailCurrent -ceq $mailNew) {
+        $outputText.Add([PSCustomObject]@{
+                Message  = "Email [$mailCurrent] not changed"
+                IsError  = $true
+                Property = "Email"
+            })
+    }
+
+    $actionMessage = "checking AD for uniqueness"
+
+    $filterParts = @()
+    if ($changeMail -and -not [string]::IsNullOrWhiteSpace($mailNew)) {
+        $filterParts += "(mail -eq '$mailNew' -or ProxyAddresses -eq 'SMTP:$mailNew' -or ProxyAddresses -eq 'smtp:$mailNew')"
+    }
+    if ($changeUpn -and -not [string]::IsNullOrWhiteSpace($upnNew)) {
+        $filterParts += "(UserPrincipalName -eq '$upnNew' -or ProxyAddresses -eq 'SMTP:$upnNew' -or ProxyAddresses -eq 'smtp:$upnNew')"
+    }
+
+    $users = @()
+    if ($filterParts.Count -gt 0 -and -not ($outputText.IsError -contains $true)) {
+        $filter = "(ObjectGuid -ne '$adObjectGuid') -and (" + ($filterParts -join ' -or ') + ")"
+        Write-Information "SearchBase: $searchOUs"
+
+        $ous = $searchOUs -split ';'
+        $users = foreach ($item in $ous) {
+            $getAdUsersSplatParams = @{
+                Filter      = $filter
+                Properties  = $propertiesToSelect
+                SearchBase  = $item
+                Verbose     = $false
+                ErrorAction = 'Stop'
+            }
+            Get-AdUser @getAdUsersSplatParams | Select-Object -Property $propertiesToSelect
+        }
+    }
+    Write-Information "Result count: $(@($users).Count)"
+
+    foreach ($record in $users) {
+        if ($changeUpn -and $record.UserPrincipalName -eq $upnNew) {
+            $outputText.Add([PSCustomObject]@{
+                    Message  = "UPN [$upnNew] not unique, found on [$($record.Name)]"
+                    IsError  = $true
+                    Property = "UPN"
+                })
+        }
+        if ($changeMail -and $record.mail -eq $mailNew) {
+            $outputText.Add([PSCustomObject]@{
+                    Message  = "Email [$mailNew] not unique, found on [$($record.Name)]"
+                    IsError  = $true
+                    Property = "Email"
+                })
+        }
+        # The PowerShell -eq comparison is case-insensitive, so it matches both SMTP: and smtp:
+        if ($changeUpn -and $record.ProxyAddresses -eq "smtp:$upnNew") {
+            $outputText.Add([PSCustomObject]@{
+                    Message  = "ProxyAddress [$upnNew] not unique, found on [$($record.Name)]"
+                    IsError  = $true
+                    Property = "ProxyAddress"
+                })
+        }
+        if ($changeMail -and $record.ProxyAddresses -eq "smtp:$mailNew") {
+            $outputText.Add([PSCustomObject]@{
+                    Message  = "ProxyAddress [$mailNew] not unique, found on [$($record.Name)]"
+                    IsError  = $true
+                    Property = "ProxyAddress"
+                })
+        }
+    }
+
+    if ($outputText.IsError -contains $true) {
+        $outputMessage = "Invalid"
+    }
+    else {
+        $outputMessage = "Valid"
+        if ($changeUpn) {
+            $outputText.Add([PSCustomObject]@{
+                    Message  = "UPN [$upnNew] unique"
+                    IsError  = $false
+                    Property = "UPN"
+                })
+        }
+        if ($changeMail) {
+            $outputText.Add([PSCustomObject]@{
+                    Message  = "Email [$mailNew] unique"
+                    IsError  = $false
+                    Property = "Email"
+                })
+        }
+    }
+
+    foreach ($text in $outputText) {
+        $outputMessage += "`n" + $($text.Message)
+    }
+
+    Write-Output $outputMessage
+}
+catch {
+    $ex = $PSItem
+    Write-Warning "Error at Line [$($ex.InvocationInfo.ScriptLineNumber)]: $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)"
+    Write-Error "Error $($actionMessage). Error: $($ex.Exception.Message)"
+}
+#endregion lookup
+
+'@ 
+$tmpModel = @'
+[{"key":"output","type":0}]
+'@ 
+$tmpInput = @'
+[{"description":null,"translateDescription":false,"inputFieldType":1,"key":"newUPN","type":0,"options":0},{"description":null,"translateDescription":false,"inputFieldType":1,"key":"newMail","type":0,"options":0},{"description":null,"translateDescription":false,"inputFieldType":1,"key":"blnMail","type":0,"options":0},{"description":null,"translateDescription":false,"inputFieldType":1,"key":"blnUPN","type":0,"options":0},{"description":null,"translateDescription":false,"inputFieldType":1,"key":"user","type":0,"options":0}]
+'@ 
+$dataSourceGuid_1 = [PSCustomObject]@{} 
+$dataSourceGuid_1_Name = @'
+ad-afas-account-update-upn-email | AD-AFAS-account-update-upn-email-validation
+'@ 
+Invoke-HelloIDDatasource -DatasourceName $dataSourceGuid_1_Name -DatasourceType "4" -DatasourceInput $tmpInput -DatasourcePsScript $tmpPsScript -DatasourceModel $tmpModel -DataSourceRunInCloud "False" -returnObject ([Ref]$dataSourceGuid_1) 
+<# End: DataSource "ad-afas-account-update-upn-email | AD-AFAS-account-update-upn-email-validation" #>
 <# End: HelloID Data sources #>
 
 <# Begin: Dynamic Form "AD AFAS Account - Update UPN - Email" #>
@@ -661,7 +709,7 @@ $delegatedFormName = @'
 AD AFAS Account - Update UPN - Email
 '@
 $tmpTask = @'
-{"name":"AD AFAS Account - Update UPN - Email","script":"# variables configured in form:\r\n$user = $form.gridUsers\r\n$blnmail = ($form.blnMail -eq \"true\" -or $form.blnMail -eq $true)\r\n$blnupn = ($form.blnUPN -eq \"true\" -or $form.blnUPN -eq $true)\r\n$newMailAddress = $form.newMail\r\n$newUserPrincipalName = $form.newUPN\r\n$BaseUrl = $AFASBaseUrl\r\n$ClientId = $AFASClientId\r\n$ClientSecret = $AFASClientSecret\r\n$getConnector = \"T4E_HelloID_Users_v2\"\r\n$updateConnector = \"KnEmployee\"\r\n$filterfieldid = \"Medewerker\"\r\n$filtervalue = $user.employeeID # Has to match the AFAS value of the specified filter field ($filterfieldid)\r\n\r\n# Set debug logging\r\n$VerbosePreference = \"SilentlyContinue\"\r\n$InformationPreference = \"Continue\"\r\n$WarningPreference = \"Continue\"\r\n\r\n#region AFAS functions\r\nfunction Resolve-AFAS-ProfitError {\r\n    [CmdletBinding()]\r\n    param (\r\n        [Parameter(Mandatory)]\r\n        [object]\r\n        $ErrorObject\r\n    )\r\n    process {\r\n        $httpErrorObj = [PSCustomObject]@{\r\n            ScriptLineNumber = $ErrorObject.InvocationInfo.ScriptLineNumber\r\n            Line             = $ErrorObject.InvocationInfo.Line\r\n            ErrorDetails     = $ErrorObject.Exception.Message\r\n            FriendlyMessage  = $ErrorObject.Exception.Message\r\n        }\r\n        if (-not [string]::IsNullOrEmpty($ErrorObject.ErrorDetails.Message)) {\r\n            $httpErrorObj.ErrorDetails = $ErrorObject.ErrorDetails.Message\r\n        }\r\n        elseif ($ErrorObject.Exception.GetType().FullName -eq \u0027System.Net.WebException\u0027) {\r\n            if ($null -ne $ErrorObject.Exception.Response) {\r\n                $streamReaderResponse = [System.IO.StreamReader]::new($ErrorObject.Exception.Response.GetResponseStream()).ReadToEnd()\r\n                if (-not [string]::IsNullOrEmpty($streamReaderResponse)) {\r\n                    $httpErrorObj.ErrorDetails = $streamReaderResponse\r\n                }\r\n            }\r\n        }\r\n        try {\r\n            $errorDetailsObject = ($httpErrorObj.ErrorDetails | ConvertFrom-Json)\r\n\r\n            if ($null -ne $errorDetailsObject.externalMessage) {\r\n                $httpErrorObj.FriendlyMessage = $errorDetailsObject.externalMessage\r\n            }\r\n            else {\r\n                $httpErrorObj.FriendlyMessage = $errorDetailsObject\r\n            }\r\n        }\r\n        catch {\r\n            $httpErrorObj.FriendlyMessage = \"[$($httpErrorObj.ErrorDetails)]\"\r\n        }\r\n        Write-Output $httpErrorObj\r\n    }\r\n}\r\n\r\ntry {\r\n    $actionMessage = \"updating AD attributes for user [$($user.userPrincipalName)] with objectguid [$($user.ObjectGuid)]\"\r\n\r\n    $proxyAddresses = @()\r\n    foreach ($address in $user.ProxyAddresses) {\r\n        if ($address.StartsWith(\u0027SMTP:\u0027)) {\r\n            $address = $address -replace \u0027SMTP:\u0027, \u0027smtp:\u0027\r\n        }\r\n        if ($address -eq \"smtp:\" + $newMailAddress) {\r\n        }\r\n        else {\r\n            $proxyAddresses += $address\r\n        }\r\n    }\r\n\r\n    $newPrimary = \u0027SMTP:\u0027 + $newMailAddress\r\n    $proxyAddresses += $newPrimary\r\n\r\n    if ($blnupn -eq $true) {\r\n        Set-ADUser -Identity $user.ObjectGuid -userprincipalname $newUserPrincipalName \r\n\r\n        $Log = @{\r\n            Action            = \"UpdateAccount\" # optional. ENUM (undefined = default) \r\n            System            = \"ActiveDirectory\" # optional (free format text) \r\n            Message           = \"Successfully updated AD user [$($user.userPrincipalName)] attributes [userPrincipalName] from [$($user.userPrincipalName)] to [$newUserPrincipalName]\" # required (free format text) \r\n            IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error) \r\n            TargetDisplayName = $user.userPrincipalName # optional (free format text) \r\n            TargetIdentifier  = $user.ObjectGuid # optional (free format text) \r\n        }\r\n        #send result back  \r\n        Write-Information -Tags \"Audit\" -MessageData $log     \r\n    }\r\n\r\n    if ($blnmail -eq $true) {\r\n        Set-ADUser -Identity $user.ObjectGuid -emailaddress $newMailAddress -Replace @{proxyAddresses = $proxyAddresses }\r\n\r\n        $Log = @{\r\n            Action            = \"UpdateAccount\" # optional. ENUM (undefined = default) \r\n            System            = \"ActiveDirectory\" # optional (free format text) \r\n            Message           = \"Successfully updated AD user [$($user.mail)] attributes [mail] from [$($user.mail)] to [$newMailAddress]\" # required (free format text) \r\n            IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error) \r\n            TargetDisplayName = $user.userPrincipalName # optional (free format text) \r\n            TargetIdentifier  = $user.ObjectGuid # optional (free format text) \r\n        }\r\n        #send result back  \r\n        Write-Information -Tags \"Audit\" -MessageData $log     \r\n    }\r\n}\r\ncatch {\r\n    $ex = $PSItem\r\n    $auditMessage = \"Error $($actionMessage). Error: $($ex.Exception.Message)\"\r\n    $warningMessage = \"Error at Line [$($ex.InvocationInfo.ScriptLineNumber)]: $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)\"  \r\n\r\n    $Log = @{\r\n        Action            = \"UpdateAccount\" # optional. ENUM (undefined = default) \r\n        System            = \"ActiveDirectory\" # optional (free format text) \r\n        Message           = \"Failed to update AD user [$($user.userPrincipalName)] attributes [userPrincipalName] from [$($user.userPrincipalName)] to [$newUserPrincipalName], [emailaddress] from [$($user.mail)] to [$newMailAddress]\" # required (free format text) \r\n        IsError           = $true # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error) \r\n        TargetDisplayName = $user.userPrincipalName # optional (free format text) \r\n        TargetIdentifier  = $user.ObjectGuid # optional (free format text) \r\n    }\r\n    #send result back  \r\n    Write-Information -Tags \"Audit\" -MessageData $log      \r\n    Write-Warning $warningMessage   \r\n    Write-Error $auditMessage   \r\n}\r\n#endregion AD\r\n\r\n#region AFAS\r\n#AFAS Employee\r\nif (-not([string]::IsNullOrEmpty($user.employeeID))) {\r\n    # Used to connect to AFAS API endpoints\r\n\r\n    #Change mapping here\r\n    $accountEmployee = [PSCustomObject]@{\r\n        \u0027AfasEmployee\u0027 = @{\r\n            \u0027Element\u0027 = @{\r\n                \u0027Objects\u0027 = @(\r\n                    @{\r\n                        \u0027KnPerson\u0027 = @{\r\n                            \u0027Element\u0027 = @{\r\n                                \u0027Fields\u0027 = @{\r\n                                    # E-Mail werk  \r\n                                    \u0027EmAd\u0027 = $newMailAddress\r\n                                }\r\n                            }\r\n                        }\r\n                    }\r\n                )\r\n            }\r\n        }\r\n    }\r\n\r\n    #$filterfieldid = \"Medewerker\"\r\n    #$filtervalue = $user.employeeID # Has to match the AFAS value of the specified filter field ($filterfieldid)\r\n\r\n    # Get current AFAS employee and verify if a user must be either [created], [updated and correlated] or just [correlated]\r\n    try {\r\n        $actionMessage = \"Querying AFAS employee with $($filterfieldid) $($filtervalue)\"\r\n\r\n        # Obtain OAuth access token\r\n        $tokenUri = \"$BaseUrl/oauth/token\"\r\n        $tokenRequestBody = @{\r\n            grant_type    = \u0027client_credentials\u0027\r\n            client_id     = $ClientId\r\n            client_secret = $ClientSecret\r\n        }\r\n        $tokenResponse = Invoke-RestMethod -Method Post -Uri $tokenUri -Body $tokenRequestBody -ContentType \u0027application/x-www-form-urlencoded\u0027 -UseBasicParsing\r\n\r\n        if ([String]::IsNullOrWhiteSpace([String]$tokenResponse.token_type) -or ([String]$tokenResponse.token_type).ToLowerInvariant() -ne \u0027bearer\u0027) {\r\n            throw \"OAuth token endpoint returned an unexpected token_type [$($tokenResponse.token_type)]. Expected [Bearer].\"\r\n        }\r\n        \r\n        # Create authorization headers\r\n        $Headers = @{ Authorization = \"$($tokenResponse.token_type) $($tokenResponse.access_token)\" }\r\n\r\n        $splatWebRequest = @{\r\n            Uri             = $BaseUrl + \"/connectors/\" + $getConnector + \"?filterfieldids=$filterfieldid\u0026filtervalues=$filtervalue\u0026operatortypes=1\"\r\n            Headers         = $headers\r\n            Method          = \u0027GET\u0027\r\n            ContentType     = \"application/json;charset=utf-8\"\r\n            UseBasicParsing = $true\r\n        }        \r\n        $currentAccount = (Invoke-RestMethod @splatWebRequest -Verbose:$false).rows\r\n\r\n        if ($null -eq $currentAccount.Medewerker) {\r\n            throw \"No AFAS employee found with $($filterfieldid) $($filtervalue)\"\r\n        }\r\n        # Check if current EmAd has a different value from mapped value. AFAS will throw an error when trying to update this with the same value\r\n        if ([string]$currentAccount.Email_werk -ne $accountEmployee.\u0027AfasEmployee\u0027.\u0027Element\u0027.Objects[0].\u0027KnPerson\u0027.\u0027Element\u0027.\u0027Fields\u0027.\u0027EmAd\u0027 -and $null -ne $accountEmployee.\u0027AfasEmployee\u0027.\u0027Element\u0027.Objects[0].\u0027KnPerson\u0027.\u0027Element\u0027.\u0027Fields\u0027.\u0027EmAd\u0027) {\r\n            $propertiesChanged += @(\u0027EmAd\u0027)\r\n        }\r\n\r\n        if ($propertiesChanged) {\r\n            $updateAction = \u0027Update\u0027\r\n        }\r\n        else {\r\n            $updateAction = \u0027NoChanges\u0027\r\n        }\r\n\r\n        # Update AFAS Employee\r\n        switch ($updateAction) {\r\n            \u0027Update\u0027 {\r\n                $actionmessage = \"updating AFAS employee [$($user.EmployeeID)] attributes [EmAd] from [$($currentAccount.Email_werk)] to [$newMailAddress] and/or [Upn] from [$($currentAccount.Upn)] to [$newUserPrincipalName].\"\r\n                # Create custom account object for update\r\n                $updateAccount = [PSCustomObject]@{\r\n                    \u0027AfasEmployee\u0027 = @{\r\n                        \u0027Element\u0027 = @{\r\n                            \u0027@EmId\u0027   = $currentAccount.Medewerker\r\n                            \u0027Objects\u0027 = @(@{\r\n                                    \u0027KnPerson\u0027 = @{\r\n                                        \u0027Element\u0027 = @{\r\n                                            \u0027Fields\u0027 = @{\r\n                                                # Zoek op BcCo (Persoons-ID)\r\n                                                \u0027MatchPer\u0027 = 0\r\n                                                # Nummer\r\n                                                \u0027BcCo\u0027     = $currentAccount.Persoonsnummer\r\n                                            }\r\n                                        }\r\n                                    }\r\n                                })\r\n                        }\r\n                    }\r\n                }\r\n                if (\u0027EmAd\u0027 -in $propertiesChanged) {\r\n                    # E-mail werk\r\n                    $updateAccount.\u0027AfasEmployee\u0027.\u0027Element\u0027.Objects[0].\u0027KnPerson\u0027.\u0027Element\u0027.\u0027Fields\u0027.\u0027EmAd\u0027 = $accountEmployee.\u0027AfasEmployee\u0027.\u0027Element\u0027.Objects[0].\u0027KnPerson\u0027.\u0027Element\u0027.\u0027Fields\u0027.\u0027EmAd\u0027\r\n\r\n                    $body = ($updateAccount | ConvertTo-Json -Depth 10)\r\n                    $splatWebRequest = @{\r\n                        Uri             = $BaseUrl + \"/connectors/\" + $updateConnector\r\n                        Headers         = $headers\r\n                        Method          = \u0027PUT\u0027\r\n                        Body            = ([System.Text.Encoding]::UTF8.GetBytes($body))\r\n                        ContentType     = \"application/json;charset=utf-8\"\r\n                        UseBasicParsing = $true\r\n                    }\r\n\r\n                    $null = Invoke-RestMethod @splatWebRequest -Verbose:$false\r\n                    $Log = @{\r\n                        Action            = \"UpdateAccount\" # optional. ENUM (undefined = default) \r\n                        System            = \"AFAS Employee\" # optional (free format text) \r\n                        Message           = \"Successfully updated attribute [EmAd] of AFAS employee [$($user.employeeID)] from [$($currentAccount.Email_werk)] to [$newMailAddress]\" # required (free format text) \r\n                        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error) \r\n                        TargetDisplayName = $user.userPrincipalName # optional (free format text) \r\n                        TargetIdentifier  = $user.ObjectGuid # optional (free format text) \r\n                    }\r\n                    #send result back  \r\n                    Write-Information -Tags \"Audit\" -MessageData $log  \r\n                }\r\n\r\n                break\r\n            }\r\n            \u0027NoChanges\u0027 {\r\n                $Log = @{\r\n                    Action            = \"UpdateAccount\" # optional. ENUM (undefined = default) \r\n                    System            = \"AFAS Employee\" # optional (free format text) \r\n                    Message           = \"Successfully checked attributes [EmAd] and [Upn] of AFAS employee [$($user.employeeID)]: [EmAd] [$($currentAccount.Email_werk)] equals [$newMailAddress] and [Upn] [$($currentAccount.Upn)] equals [$newUserPrincipalName]; no changes needed\" # required (free format text) \r\n                    IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error) \r\n                    TargetDisplayName = $user.userPrincipalName # optional (free format text) \r\n                    TargetIdentifier  = $user.ObjectGuid # optional (free format text) \r\n                }\r\n                #send result back  \r\n                Write-Information -Tags \"Audit\" -MessageData $log  \r\n                break\r\n            }\r\n        }\r\n    }\r\n    catch {\r\n        $ex = $PSItem\r\n        if ($($ex.Exception.GetType().FullName -eq \u0027Microsoft.PowerShell.Commands.HttpResponseException\u0027) -or\r\n            $($ex.Exception.GetType().FullName -eq \u0027System.Net.WebException\u0027)) {\r\n            $errorObj = Resolve-AFAS-ProfitError -ErrorObject $ex\r\n            $warningMessage = \"Error at Line \u0027$($errorObj.ScriptLineNumber)\u0027: $($errorObj.Line). Error: $($errorObj.ErrorDetails)\"\r\n            $auditMessage = \"Error $($actionMessage). Error: $($errorObj.FriendlyMessage)\"\r\n        }\r\n        else {\r\n            $warningMessage = \"Error at Line \u0027$($ex.InvocationInfo.ScriptLineNumber)\u0027: $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)\"\r\n            $auditMessage = \"Error $($actionMessage). Error: $($ex.Exception.Message)\"\r\n        }\r\n        $log = @{\r\n            Action            = \"UpdateAccount\" # optional. ENUM (undefined = default) \r\n            System            = \"AFAS\" # optional (free format text) \r\n            Message           = $auditMessage # required (free format text) \r\n            IsError           = $true # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error) \r\n            TargetDisplayName = $displayName # optional (free format text) \r\n            TargetIdentifier  = $([string]$employeeID) # optional (free format text) \r\n        }\r\n        Write-Information -Tags \"Audit\" -MessageData $log\r\n        Write-Warning $warningMessage\r\n        Write-Error $auditMessage\r\n        # exit # use when using multiple try/catch and the script must stop\r\n    }\r\n}\r\nelse {\r\n    $Log = @{\r\n        Action            = \"UpdateAccount\" # optional. ENUM (undefined = default) \r\n        System            = \"AFAS Employee\" # optional (free format text) \r\n        Message           = \"Skipped update attributes [EmAd] to [$newMailAddress] of AFAS employee [$($user.employeeID)]: employeeID is empty\" # required (free format text) \r\n        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error) \r\n        TargetDisplayName = $user.userPrincipalName # optional (free format text) \r\n        TargetIdentifier  = $user.ObjectGuid # optional (free format text)\r\n    }\r\n    #send result back  \r\n    Write-Information -Tags \"Audit\" -MessageData $log \r\n}\r\n\r\n#AFAS User\r\nif (-not([string]::IsNullOrEmpty($user.employeeID))) {\r\n    # Used to connect to AFAS API endpoints\r\n    try {\r\n        $actionMessage = \"Querying AFAS employee with $($filterfieldid) $($filtervalue)\"\r\n\r\n        # Obtain OAuth access token\r\n        $tokenUri = \"$BaseUrl/oauth/token\"\r\n        $tokenRequestBody = @{\r\n            grant_type    = \u0027client_credentials\u0027\r\n            client_id     = $ClientId\r\n            client_secret = $ClientSecret\r\n        }\r\n        $tokenResponse = Invoke-RestMethod -Method Post -Uri $tokenUri -Body $tokenRequestBody -ContentType \u0027application/x-www-form-urlencoded\u0027 -UseBasicParsing\r\n\r\n        if ([String]::IsNullOrWhiteSpace([String]$tokenResponse.token_type) -or ([String]$tokenResponse.token_type).ToLowerInvariant() -ne \u0027bearer\u0027) {\r\n            throw \"OAuth token endpoint returned an unexpected token_type [$($tokenResponse.token_type)]. Expected [Bearer].\"\r\n        }\r\n        \r\n        # Create authorization headers\r\n        $Headers = @{ Authorization = \"$($tokenResponse.token_type) $($tokenResponse.access_token)\" }\r\n\r\n        $splatWebRequest = @{\r\n            Uri             = $BaseUrl + \"/connectors/\" + $getConnector + \"?filterfieldids=$filterfieldid\u0026filtervalues=$filtervalue\u0026operatortypes=1\"\r\n            Headers         = $Headers\r\n            Method          = \u0027GET\u0027\r\n            ContentType     = \"application/json;charset=utf-8\"\r\n            UseBasicParsing = $true\r\n        }\r\n        $currentAccount = (Invoke-RestMethod @splatWebRequest -Verbose:$false).rows\r\n\r\n        if ($null -eq $currentAccount.Medewerker) {\r\n            throw \"No AFAS employee found with $($filterfieldid) $($filtervalue)\"\r\n        }\r\n\r\n        $propertiesChanged = @()\r\n\r\n        if (-not [string]::IsNullOrEmpty($newMailAddress) -and [string]$currentAccount.Email_werk_gebruiker -ne $newMailAddress) {\r\n            $propertiesChanged += @(\u0027EmAd\u0027)\r\n        }\r\n        if (-not [string]::IsNullOrEmpty($newUserPrincipalName) -and [string]$currentAccount.Upn -ne $newUserPrincipalName) {\r\n            $propertiesChanged += @(\u0027Upn\u0027)\r\n        }\r\n\r\n        if ($propertiesChanged) {\r\n            $updateAction = \u0027Update\u0027\r\n        }\r\n        else {\r\n            $updateAction = \u0027NoChanges\u0027\r\n        }\r\n\r\n        # Update AFAS User\r\n        switch ($updateAction) {\r\n            \u0027Update\u0027 {\r\n                $actionmessage = \"updating AFAS user [$($user.EmployeeID)] attributes [EmAd] from [$($currentAccount.Email_werk_gebruiker)] to [$newMailAddress] and/or [Upn] from [$($currentAccount.Upn)] to [$newUserPrincipalName].\"\r\n\r\n                $updateAccount = [PSCustomObject]@{\r\n                    \u0027KnUser\u0027 = @{\r\n                        \u0027Element\u0027 = @{\r\n                            # Gebruiker\r\n                            \u0027@UsId\u0027  = $currentAccount.Gebruiker\r\n                            \u0027Fields\u0027 = @{\r\n                                # Mutatie code\r\n                                \u0027MtCd\u0027 = 1\r\n                                # Omschrijving\r\n                                \"Nm\"   = $currentAccount.DisplayName\r\n                            }\r\n                        }\r\n                    }\r\n                }\r\n\r\n                if (\u0027EmAd\u0027 -in $propertiesChanged) {\r\n                    # E-mail werk\r\n                    $updateAccount.\u0027KnUser\u0027.\u0027Element\u0027.\u0027Fields\u0027.\u0027EmAd\u0027 = $newMailAddress\r\n                }\r\n\r\n                if (\u0027Upn\u0027 -in $propertiesChanged) {\r\n                    # UPN\r\n                    $updateAccount.\u0027KnUser\u0027.\u0027Element\u0027.\u0027Fields\u0027.\u0027Upn\u0027 = $newUserPrincipalName\r\n                }\r\n\r\n                $body = ($updateAccount | ConvertTo-Json -Depth 10)\r\n                $splatWebRequest = @{\r\n                    Uri             = $BaseUrl + \"/connectors/KnUser\"\r\n                    Headers         = $Headers\r\n                    Method          = \u0027PUT\u0027\r\n                    Body            = ([System.Text.Encoding]::UTF8.GetBytes($body))\r\n                    ContentType     = \"application/json;charset=utf-8\"\r\n                    UseBasicParsing = $true\r\n                }\r\n\r\n                $null = Invoke-RestMethod @splatWebRequest -Verbose:$false\r\n\r\n                $Log = @{\r\n                    Action            = \"UpdateAccount\"\r\n                    System            = \"AFAS User\"\r\n                    Message           = \"Successfully updated AFAS user [$($user.employeeID)] attributes [EmAd] from [$($currentAccount.Email_werk_gebruiker)] to [$newMailAddress] and/or [userPrincipalName] from [$($currentAccount.Upn)] to [$newUserPrincipalName]\"\r\n                    IsError           = $false\r\n                    TargetDisplayName = $user.userPrincipalName\r\n                    TargetIdentifier  = $user.ObjectGuid\r\n                }\r\n                Write-Information -Tags \"Audit\" -MessageData $log\r\n                break\r\n            }\r\n            \u0027NoChanges\u0027 {\r\n                $Log = @{\r\n                    Action            = \"UpdateAccount\"\r\n                    System            = \"AFAS User\"\r\n                    Message           = \"Successfully checked attributes [EmAd] and [Upn] of AFAS user [$($user.employeeID)]: [EmAd] [$($currentAccount.Email_werk_gebruiker)] equals [$newMailAddress] and [Upn] [$($currentAccount.Upn)] equals [$newUserPrincipalName]; no changes needed\"\r\n                    IsError           = $false\r\n                    TargetDisplayName = $user.userPrincipalName\r\n                    TargetIdentifier  = $user.ObjectGuid\r\n                }\r\n                Write-Information -Tags \"Audit\" -MessageData $log\r\n                break\r\n            }\r\n        }\r\n    }\r\n    catch {\r\n        $ex = $PSItem\r\n        if ($($ex.Exception.GetType().FullName -eq \u0027Microsoft.PowerShell.Commands.HttpResponseException\u0027) -or\r\n            $($ex.Exception.GetType().FullName -eq \u0027System.Net.WebException\u0027)) {\r\n            $errorObj = Resolve-AFAS-ProfitError -ErrorObject $ex\r\n            $warningMessage = \"Error at Line \u0027$($errorObj.ScriptLineNumber)\u0027: $($errorObj.Line). Error: $($errorObj.ErrorDetails)\"\r\n            $auditMessage = \"Error $($actionMessage). Error: $($errorObj.FriendlyMessage)\"\r\n        }\r\n        else {\r\n            $warningMessage = \"Error at Line \u0027$($ex.InvocationInfo.ScriptLineNumber)\u0027: $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)\"\r\n            $auditMessage = \"Error $($actionMessage). Error: $($ex.Exception.Message)\"\r\n        }\r\n\r\n        $Log = @{\r\n            Action            = \"UpdateAccount\"\r\n            System            = \"AFAS User\"\r\n            Message           = \"Error $($actionMessage). Error Message: $auditMessage\"\r\n            IsError           = $true\r\n            TargetDisplayName = $user.userPrincipalName\r\n            TargetIdentifier  = $user.ObjectGuid\r\n        }\r\n        Write-Information -Tags \"Audit\" -MessageData $log\r\n        Write-Warning $warningMessage\r\n        Write-Error $auditMessage\r\n    }\r\n}\r\nelse {\r\n    $Log = @{\r\n        Action            = \"UpdateAccount\"\r\n        System            = \"AFAS User\"\r\n        Message           = \"Skipped update attributes [EmAd]/[Upn] of AFAS user [$($user.employeeID)]: employeeID is empty\"\r\n        IsError           = $false\r\n        TargetDisplayName = $user.userPrincipalName\r\n        TargetIdentifier  = $user.ObjectGuid\r\n    }\r\n    Write-Information -Tags \"Audit\" -MessageData $log\r\n}","runInCloud":false}
+{"name":"AD AFAS Account - Update UPN - Email","script":"#######################################################################\r\n# Template: HelloID SA Delegated form task\r\n# Name:     AD AFAS Account - Update UPN - Email\r\n# Date:     04-12-2026\r\n#######################################################################\r\n\r\n# For basic information about delegated form tasks see:\r\n# https://docs.helloid.com/en/service-automation/delegated-forms/delegated-form-powershell-scripts/add-a-powershell-script-to-a-delegated-form.html\r\n\r\n# Service automation variables:\r\n# https://docs.helloid.com/en/service-automation/service-automation-variables/service-automation-variable-reference.html\r\n\r\n#region init\r\n\r\n$VerbosePreference = \"SilentlyContinue\"\r\n$InformationPreference = \"Continue\"\r\n$WarningPreference = \"Continue\"\r\n\r\n# Enable TLS1.2\r\n[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12\r\n\r\n# global variables (Automation --> Variable library):\r\n# AFAS\r\n$BaseUrl = $AFASBaseUrl\r\n$ClientId = $AFASClientId\r\n$ClientSecret = $AFASClientSecret\r\n$getConnectorEmployees = \"T4E_HelloID_Target_Employees\"\r\n$getConnectorUsers = \"T4E_HelloID_Target_Users\"\r\n$updateConnectorEmployees = \"KnEmployee\"\r\n$updateConnectorUsers = \"KnUser\"\r\n\r\n# variables configured in form:\r\n$adObjectGuid = $form.gridUsers.ObjectGuid\r\n$displayName = $form.gridUsers.DisplayName\r\n$employeeID = $form.gridUsers.EmployeeID\r\n\r\n$userPrincipalName = $form.gridUsers.UserPrincipalName\r\n$changeUpn = ($form.blnUPN -eq \"true\" -or $form.blnUPN -eq $true)\r\n$newUPN = $form.newUPN\r\n\r\n$currentMail = $form.gridUsers.mail\r\n$currentProxyAddresses = $form.gridUsers.ProxyAddresses\r\n$changeMail = ($form.blnMail -eq \"true\" -or $form.blnMail -eq $true)\r\n$newMail = $form.newMail\r\n\r\n#endregion init\r\n\r\n#region AD\r\ntry {\r\n    $actionMessage = \"updating AD user\"\r\n\r\n    # Build the update dynamically based on what should be changed\r\n    $splatSetADUser = @{\r\n        Identity    = $adObjectGuid\r\n        ErrorAction = 'Stop'\r\n    }\r\n\r\n    if ($changeUpn) {\r\n        $splatSetADUser['UserPrincipalName'] = $newUPN\r\n    }\r\n\r\n    if ($changeMail) {\r\n        # The new mail address becomes the primary SMTP address, the other addresses are kept as secondary\r\n        $proxyAddresses = @($currentProxyAddresses | Where-Object { $_ -ne \"smtp:$newMail\" } | ForEach-Object { $_ -creplace '^SMTP:', 'smtp:' }) + \"SMTP:$newMail\"\r\n        $splatSetADUser['EmailAddress'] = $newMail\r\n        $splatSetADUser['Replace'] = @{ proxyAddresses = [string[]]$proxyAddresses }\r\n    }\r\n\r\n    Set-ADUser @splatSetADUser\r\n\r\n    # Build success message based on what was changed\r\n    $changedAttributes = @()\r\n    if ($changeUpn) {\r\n        $changedAttributes += \"[userPrincipalName] from [$userPrincipalName] to [$newUPN]\"\r\n    }\r\n    if ($changeMail) {\r\n        $changedAttributes += \"[mail] from [$currentMail] to [$newMail]\"\r\n    }\r\n    $auditMessage = \"Successfully updated AD user [$userPrincipalName] attributes $($changedAttributes -join ' and ')\"\r\n    Write-Information $auditMessage\r\n    $Log = @{\r\n        Action            = \"UpdateAccount\" # optional. ENUM (undefined = default)\r\n        System            = \"ActiveDirectory\" # optional (free format text)\r\n        Message           = $auditMessage # required (free format text)\r\n        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)\r\n        TargetDisplayName = $displayName # optional (free format text)\r\n        TargetIdentifier  = $([string]$adObjectGuid) # optional (free format text)\r\n    }\r\n    #send result back\r\n    Write-Information -Tags \"Audit\" -MessageData $log\r\n}\r\ncatch {\r\n    $ex = $PSItem\r\n    $auditMessage = \"Error $($actionMessage). Error: $($ex.Exception.Message)\"\r\n    $warningMessage = \"Error at Line [$($ex.InvocationInfo.ScriptLineNumber)]: $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)\"\r\n    $Log = @{\r\n        Action            = \"UpdateAccount\" # optional. ENUM (undefined = default)\r\n        System            = \"ActiveDirectory\" # optional (free format text)\r\n        Message           = $auditMessage # required (free format text)\r\n        IsError           = $true # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)\r\n        TargetDisplayName = $displayName # optional (free format text)\r\n        TargetIdentifier  = $([string]$adObjectGuid) # optional (free format text)\r\n    }\r\n    Write-Information -Tags \"Audit\" -MessageData $log\r\n    Write-Warning $warningMessage\r\n    Write-Error $auditMessage\r\n}\r\n#endregion AD\r\n\r\n#region AFAS functions\r\nfunction Resolve-AFASProfitError {\r\n    [CmdletBinding()]\r\n    param (\r\n        [Parameter(Mandatory)]\r\n        [object]\r\n        $ErrorObject\r\n    )\r\n    process {\r\n        $httpErrorObj = [PSCustomObject]@{\r\n            ScriptLineNumber = $ErrorObject.InvocationInfo.ScriptLineNumber\r\n            Line             = $ErrorObject.InvocationInfo.Line\r\n            ErrorDetails     = $ErrorObject.Exception.Message\r\n            FriendlyMessage  = $ErrorObject.Exception.Message\r\n        }\r\n        if (-not [string]::IsNullOrEmpty($ErrorObject.ErrorDetails.Message)) {\r\n            $httpErrorObj.ErrorDetails = $ErrorObject.ErrorDetails.Message\r\n        }\r\n        elseif ($ErrorObject.Exception.GetType().FullName -eq 'System.Net.WebException') {\r\n            if ($null -ne $ErrorObject.Exception.Response) {\r\n                $streamReaderResponse = [System.IO.StreamReader]::new($ErrorObject.Exception.Response.GetResponseStream()).ReadToEnd()\r\n                if (-not [string]::IsNullOrEmpty($streamReaderResponse)) {\r\n                    $httpErrorObj.ErrorDetails = $streamReaderResponse\r\n                }\r\n            }\r\n        }\r\n        try {\r\n            $errorDetailsObject = ($httpErrorObj.ErrorDetails | ConvertFrom-Json)\r\n            if ($null -ne $errorDetailsObject.externalMessage) {\r\n                $httpErrorObj.FriendlyMessage = $errorDetailsObject.externalMessage\r\n            }\r\n            else {\r\n                $httpErrorObj.FriendlyMessage = $errorDetailsObject\r\n            }\r\n        }\r\n        catch {\r\n            $httpErrorObj.FriendlyMessage = \"[$($httpErrorObj.ErrorDetails)]\"\r\n        }\r\n        Write-Output $httpErrorObj\r\n    }\r\n}\r\n\r\nfunction Write-AFASErrorLog {\r\n    [CmdletBinding()]\r\n    param (\r\n        [Parameter(Mandatory)]\r\n        [object]\r\n        $ErrorObject,\r\n\r\n        [Parameter(Mandatory)]\r\n        [string]\r\n        $System,\r\n\r\n        [Parameter(Mandatory)]\r\n        [string]\r\n        $ActionMessage\r\n    )\r\n    if ($($ErrorObject.Exception.GetType().FullName -eq 'Microsoft.PowerShell.Commands.HttpResponseException') -or\r\n        $($ErrorObject.Exception.GetType().FullName -eq 'System.Net.WebException')) {\r\n        $errorObj = Resolve-AFASProfitError -ErrorObject $ErrorObject\r\n        $warningMessage = \"Error at Line '$($errorObj.ScriptLineNumber)': $($errorObj.Line). Error: $($errorObj.ErrorDetails)\"\r\n        $auditMessage = \"Error $($ActionMessage). Error: $($errorObj.FriendlyMessage)\"\r\n    }\r\n    else {\r\n        $warningMessage = \"Error at Line '$($ErrorObject.InvocationInfo.ScriptLineNumber)': $($ErrorObject.InvocationInfo.Line). Error: $($ErrorObject.Exception.Message)\"\r\n        $auditMessage = \"Error $($ActionMessage). Error: $($ErrorObject.Exception.Message)\"\r\n    }\r\n    $Log = @{\r\n        Action            = \"UpdateAccount\" # optional. ENUM (undefined = default)\r\n        System            = $System # optional (free format text)\r\n        Message           = $auditMessage # required (free format text)\r\n        IsError           = $true # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)\r\n        TargetDisplayName = $displayName # optional (free format text)\r\n        TargetIdentifier  = $([string]$employeeID) # optional (free format text)\r\n    }\r\n    Write-Information -Tags \"Audit\" -MessageData $Log\r\n    Write-Warning $warningMessage\r\n    Write-Error $auditMessage\r\n}\r\n#endregion AFAS functions\r\n\r\n#region AFAS\r\nif ([string]::IsNullOrEmpty($employeeID)) {\r\n    $Log = @{\r\n        Action            = \"UpdateAccount\" # optional. ENUM (undefined = default)\r\n        System            = \"AFAS\" # optional (free format text)\r\n        Message           = \"Skipped update attributes [EmAd]/[Upn] of AFAS employee and user [$displayName]: employeeID is empty\" # required (free format text)\r\n        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)\r\n        TargetDisplayName = $displayName # optional (free format text)\r\n        TargetIdentifier  = $([string]$employeeID) # optional (free format text)\r\n    }\r\n    #send result back\r\n    Write-Information -Tags \"Audit\" -MessageData $log\r\n}\r\nelseif (-not ($changeMail -or $changeUpn)) {\r\n    $Log = @{\r\n        Action            = \"UpdateAccount\" # optional. ENUM (undefined = default)\r\n        System            = \"AFAS\" # optional (free format text)\r\n        Message           = \"Skipped update attributes [EmAd]/[Upn] of AFAS employee and user [$employeeID]: no change requested\" # required (free format text)\r\n        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)\r\n        TargetDisplayName = $displayName # optional (free format text)\r\n        TargetIdentifier  = $([string]$employeeID) # optional (free format text)\r\n    }\r\n    #send result back\r\n    Write-Information -Tags \"Audit\" -MessageData $log\r\n}\r\nelse {\r\n    #region AFAS authentication\r\n    $headers = $null\r\n    try {\r\n        $actionMessage = \"validating AFAS employee number [$employeeID]\"\r\n        if ($employeeID -match '[,;]') {\r\n            throw \"Employee number [$employeeID] contains a comma or semicolon, which cannot be used in AFAS filter values\"\r\n        }\r\n\r\n        $actionMessage = \"retrieving AFAS OAuth access token\"\r\n        $splatTokenParams = @{\r\n            Uri             = \"$BaseUrl/oauth/token\"\r\n            Method          = 'POST'\r\n            Body            = @{\r\n                grant_type    = 'client_credentials'\r\n                client_id     = $ClientId\r\n                client_secret = $ClientSecret\r\n            }\r\n            ContentType     = 'application/x-www-form-urlencoded'\r\n            UseBasicParsing = $true\r\n            ErrorAction     = 'Stop'\r\n            Verbose         = $false\r\n        }\r\n        $tokenResponse = Invoke-RestMethod @splatTokenParams\r\n\r\n        if ([String]::IsNullOrWhiteSpace([String]$tokenResponse.access_token)) {\r\n            throw 'OAuth token endpoint did not return an access_token.'\r\n        }\r\n        if ([String]::IsNullOrWhiteSpace([String]$tokenResponse.token_type) -or ([String]$tokenResponse.token_type).ToLowerInvariant() -ne 'bearer') {\r\n            throw \"OAuth token endpoint returned an unexpected token_type [$($tokenResponse.token_type)]. Expected [Bearer].\"\r\n        }\r\n\r\n        $headers = @{\r\n            Authorization = \"$($tokenResponse.token_type) $($tokenResponse.access_token)\"\r\n            IntegrationId = '45963_140664' # Fixed value - Tools4ever Partner Integration ID\r\n        }\r\n    }\r\n    catch {\r\n        Write-AFASErrorLog -ErrorObject $PSItem -System \"AFAS\" -ActionMessage $actionMessage\r\n    }\r\n    #endregion AFAS authentication\r\n\r\n    if ($null -ne $headers) {\r\n        #region AFAS Employee\r\n        if ($changeMail) {\r\n            try {\r\n                #Change mapping here\r\n                # The field ids of the GetConnector are equal to the AFAS field codes, so each field is compared with the GetConnector field with the same name.\r\n                # An empty value clears the field in AFAS. AFAS clears text fields with an empty string, not with JSON null.\r\n                $afasFields = [ordered]@{\r\n                    # E-Mail werk\r\n                    'EmAd' = [string]$newMail\r\n                }\r\n\r\n                $actionMessage = \"querying AFAS employee [$employeeID]\"\r\n                $splatQueryParams = @{\r\n                    Uri             = \"$BaseUrl/connectors/$($getConnectorEmployees)?filterfieldids=EmId&filtervalues=$([uri]::EscapeDataString($employeeID))&operatortypes=1\"\r\n                    Headers         = $headers\r\n                    Method          = 'GET'\r\n                    ContentType     = 'application/json;charset=utf-8'\r\n                    UseBasicParsing = $true\r\n                    ErrorAction     = 'Stop'\r\n                    Verbose         = $false\r\n                }\r\n                $currentAccount = @((Invoke-RestMethod @splatQueryParams).rows)\r\n\r\n                if ($currentAccount.Count -eq 0) {\r\n                    throw \"No AFAS employee found with EmId [$employeeID]. The employee may not exist or is out of scope of GetConnector [$getConnectorEmployees]\"\r\n                }\r\n                elseif ($currentAccount.Count -gt 1) {\r\n                    throw \"Multiple AFAS employees found with EmId [$employeeID]. GetConnector [$getConnectorEmployees] must return a single row per employee\"\r\n                }\r\n                $currentAccount = $currentAccount[0]\r\n\r\n                if ([string]::IsNullOrWhiteSpace([string]$currentAccount.BcCo)) {\r\n                    throw \"AFAS employee [$employeeID] is missing required person number [BcCo]. Verify the output of GetConnector [$getConnectorEmployees]\"\r\n                }\r\n\r\n                # Compare the mapped values with the current AFAS values. Only changed fields are sent; the comparison is case-sensitive, so a change of only the casing is sent too. AFAS returns empty fields as null, which compares as an empty string.\r\n                $propertiesChanged = [System.Collections.Generic.List[object]]::new()\r\n                foreach ($fieldName in $afasFields.Keys) {\r\n                    $currentProperty = $currentAccount.PSObject.Properties[$fieldName]\r\n                    if ($null -eq $currentProperty) {\r\n                        throw \"Field [$fieldName] is not available in GetConnector [$getConnectorEmployees]. Add the field with the AFAS field code as field id\"\r\n                    }\r\n                    if ([string]$currentProperty.Value -cne $afasFields[$fieldName]) {\r\n                        $propertiesChanged.Add([PSCustomObject]@{\r\n                                Name     = $fieldName\r\n                                OldValue = [string]$currentProperty.Value\r\n                                Value    = $afasFields[$fieldName]\r\n                            })\r\n                    }\r\n                }\r\n\r\n                if ($propertiesChanged.Count -gt 0) {\r\n                    $actionMessage = \"updating AFAS employee [$employeeID]\"\r\n                    Write-Information \"Account property(s) required to update: [$($propertiesChanged.Name -join ',')]\"\r\n\r\n                    $personFields = [ordered]@{\r\n                        # Zoek op BcCo (Persoons-ID)\r\n                        'MatchPer' = 0\r\n                        # Nummer\r\n                        'BcCo'     = $currentAccount.BcCo\r\n                    }\r\n                    foreach ($property in $propertiesChanged) {\r\n                        $personFields[$property.Name] = $property.Value\r\n                    }\r\n\r\n                    $updateAccount = [PSCustomObject]@{\r\n                        'AfasEmployee' = @{\r\n                            'Element' = [ordered]@{\r\n                                '@EmId'   = $currentAccount.EmId\r\n                                'Objects' = @(\r\n                                    @{\r\n                                        'KnPerson' = @{\r\n                                            'Element' = @{\r\n                                                'Fields' = $personFields\r\n                                            }\r\n                                        }\r\n                                    }\r\n                                )\r\n                            }\r\n                        }\r\n                    }\r\n\r\n                    $body = ($updateAccount | ConvertTo-Json -Depth 10)\r\n                    $splatUpdateParams = @{\r\n                        Uri             = \"$BaseUrl/connectors/$updateConnectorEmployees\"\r\n                        Headers         = $headers\r\n                        Method          = 'PUT'\r\n                        Body            = ([System.Text.Encoding]::UTF8.GetBytes($body))\r\n                        ContentType     = 'application/json;charset=utf-8'\r\n                        UseBasicParsing = $true\r\n                        ErrorAction     = 'Stop'\r\n                        Verbose         = $false\r\n                    }\r\n                    $null = Invoke-RestMethod @splatUpdateParams\r\n\r\n                    $Log = @{\r\n                        Action            = \"UpdateAccount\" # optional. ENUM (undefined = default)\r\n                        System            = \"AFAS Employee\" # optional (free format text)\r\n                        Message           = \"Successfully updated AFAS employee [$employeeID] attributes $(($propertiesChanged | ForEach-Object { \"[$($_.Name)] from [$($_.OldValue)] to [$($_.Value)]\" }) -join ' and ')\" # required (free format text)\r\n                        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)\r\n                        TargetDisplayName = $displayName # optional (free format text)\r\n                        TargetIdentifier  = $([string]$employeeID) # optional (free format text)\r\n                    }\r\n                    #send result back\r\n                    Write-Information -Tags \"Audit\" -MessageData $log\r\n                }\r\n                else {\r\n                    $Log = @{\r\n                        Action            = \"UpdateAccount\" # optional. ENUM (undefined = default)\r\n                        System            = \"AFAS Employee\" # optional (free format text)\r\n                        Message           = \"Successfully checked AFAS employee [$employeeID] attributes $(($afasFields.Keys | ForEach-Object { \"[$_] [$($afasFields[$_])]\" }) -join ' and '), no changes needed\" # required (free format text)\r\n                        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)\r\n                        TargetDisplayName = $displayName # optional (free format text)\r\n                        TargetIdentifier  = $([string]$employeeID) # optional (free format text)\r\n                    }\r\n                    #send result back\r\n                    Write-Information -Tags \"Audit\" -MessageData $log\r\n                }\r\n            }\r\n            catch {\r\n                Write-AFASErrorLog -ErrorObject $PSItem -System \"AFAS Employee\" -ActionMessage $actionMessage\r\n            }\r\n        }\r\n        else {\r\n            $Log = @{\r\n                Action            = \"UpdateAccount\" # optional. ENUM (undefined = default)\r\n                System            = \"AFAS Employee\" # optional (free format text)\r\n                Message           = \"Skipped update attribute [EmAd] of AFAS employee [$employeeID]: mail change not requested\" # required (free format text)\r\n                IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)\r\n                TargetDisplayName = $displayName # optional (free format text)\r\n                TargetIdentifier  = $([string]$employeeID) # optional (free format text)\r\n            }\r\n            #send result back\r\n            Write-Information -Tags \"Audit\" -MessageData $log\r\n        }\r\n        #endregion AFAS Employee\r\n\r\n        #region AFAS User\r\n        try {\r\n            #Change mapping here\r\n            # The field ids of the GetConnector are equal to the AFAS field codes, so each field is compared with the GetConnector field with the same name.\r\n            $afasUserFields = [ordered]@{}\r\n            if ($changeMail) {\r\n                # E-mail werk\r\n                $afasUserFields['EmAd'] = [string]$newMail\r\n            }\r\n            if ($changeUpn) {\r\n                # UPN\r\n                $afasUserFields['Upn'] = [string]$newUPN\r\n            }\r\n\r\n            $actionMessage = \"querying AFAS user of employee [$employeeID]\"\r\n            $notEmptyFilterValue = [uri]::EscapeDataString('[is niet leeg]')\r\n            $splatQueryParams = @{\r\n                Uri             = \"$BaseUrl/connectors/$($getConnectorUsers)?filterfieldids=EmId,BcCo&filtervalues=$([uri]::EscapeDataString($employeeID)),$notEmptyFilterValue&operatortypes=1,9\"\r\n                Headers         = $headers\r\n                Method          = 'GET'\r\n                ContentType     = 'application/json;charset=utf-8'\r\n                UseBasicParsing = $true\r\n                ErrorAction     = 'Stop'\r\n                Verbose         = $false\r\n            }\r\n            $currentUser = @((Invoke-RestMethod @splatQueryParams).rows)\r\n\r\n            if ($currentUser.Count -eq 0) {\r\n                throw \"No AFAS employee found with EmId [$employeeID]. The employee may not exist or is out of scope of GetConnector [$getConnectorUsers]\"\r\n            }\r\n            elseif ($currentUser.Count -gt 1) {\r\n                throw \"Multiple AFAS users found for employee [$employeeID]: [$(@($currentUser.UsId) -join ', ')]\"\r\n            }\r\n            $currentUser = $currentUser[0]\r\n\r\n            if ([string]::IsNullOrWhiteSpace([string]$currentUser.UsId)) {\r\n                $Log = @{\r\n                    Action            = \"UpdateAccount\" # optional. ENUM (undefined = default)\r\n                    System            = \"AFAS User\" # optional (free format text)\r\n                    Message           = \"Skipped update attributes [$($afasUserFields.Keys -join ',')] of AFAS user of employee [$employeeID]: employee has no AFAS user\" # required (free format text)\r\n                    IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)\r\n                    TargetDisplayName = $displayName # optional (free format text)\r\n                    TargetIdentifier  = $([string]$employeeID) # optional (free format text)\r\n                }\r\n                #send result back\r\n                Write-Information -Tags \"Audit\" -MessageData $log\r\n            }\r\n            else {\r\n                # Compare the mapped values with the current AFAS values. Only changed fields are sent; the comparison is case-sensitive, so a change of only the casing is sent too. AFAS returns empty fields as null, which compares as an empty string.\r\n                $propertiesChanged = [System.Collections.Generic.List[object]]::new()\r\n                foreach ($fieldName in $afasUserFields.Keys) {\r\n                    $currentProperty = $currentUser.PSObject.Properties[$fieldName]\r\n                    if ($null -eq $currentProperty) {\r\n                        throw \"Field [$fieldName] is not available in GetConnector [$getConnectorUsers]. Add the field with the AFAS field code as field id\"\r\n                    }\r\n                    if ([string]$currentProperty.Value -cne $afasUserFields[$fieldName]) {\r\n                        $propertiesChanged.Add([PSCustomObject]@{\r\n                                Name     = $fieldName\r\n                                OldValue = [string]$currentProperty.Value\r\n                                Value    = $afasUserFields[$fieldName]\r\n                            })\r\n                    }\r\n                }\r\n\r\n                if ($propertiesChanged.Count -gt 0) {\r\n                    $actionMessage = \"updating AFAS user [$($currentUser.UsId)]\"\r\n                    Write-Information \"Account property(s) required to update: [$($propertiesChanged.Name -join ',')]\"\r\n\r\n                    $userFields = [ordered]@{\r\n                        # Mutatie code\r\n                        'MtCd' = 1\r\n                        # Omschrijving, mandatory. Fall back to UsId when AFAS has no name on file.\r\n                        'Nm'   = if ([string]::IsNullOrWhiteSpace([string]$currentUser.Nm)) { $currentUser.UsId } else { $currentUser.Nm }\r\n                    }\r\n                    foreach ($property in $propertiesChanged) {\r\n                        $userFields[$property.Name] = $property.Value\r\n                    }\r\n\r\n                    $updateAccount = [PSCustomObject]@{\r\n                        'KnUser' = @{\r\n                            'Element' = [ordered]@{\r\n                                # Gebruiker\r\n                                '@UsId'  = $currentUser.UsId\r\n                                'Fields' = $userFields\r\n                            }\r\n                        }\r\n                    }\r\n\r\n                    $body = ($updateAccount | ConvertTo-Json -Depth 10)\r\n                    $splatUpdateParams = @{\r\n                        Uri             = \"$BaseUrl/connectors/$updateConnectorUsers\"\r\n                        Headers         = $headers\r\n                        Method          = 'PUT'\r\n                        Body            = ([System.Text.Encoding]::UTF8.GetBytes($body))\r\n                        ContentType     = 'application/json;charset=utf-8'\r\n                        UseBasicParsing = $true\r\n                        ErrorAction     = 'Stop'\r\n                        Verbose         = $false\r\n                    }\r\n                    $null = Invoke-RestMethod @splatUpdateParams\r\n\r\n                    $Log = @{\r\n                        Action            = \"UpdateAccount\"\r\n                        System            = \"AFAS User\"\r\n                        Message           = \"Successfully updated AFAS user [$($currentUser.UsId)] attributes $(($propertiesChanged | ForEach-Object { \"[$($_.Name)] from [$($_.OldValue)] to [$($_.Value)]\" }) -join ' and ')\"\r\n                        IsError           = $false\r\n                        TargetDisplayName = $displayName\r\n                        TargetIdentifier  = $([string]$employeeID)\r\n                    }\r\n                    Write-Information -Tags \"Audit\" -MessageData $log\r\n                }\r\n                else {\r\n                    $Log = @{\r\n                        Action            = \"UpdateAccount\"\r\n                        System            = \"AFAS User\"\r\n                        Message           = \"Successfully checked AFAS user [$($currentUser.UsId)] attributes $(($afasUserFields.Keys | ForEach-Object { \"[$_] [$($afasUserFields[$_])]\" }) -join ' and '), no changes needed\"\r\n                        IsError           = $false\r\n                        TargetDisplayName = $displayName\r\n                        TargetIdentifier  = $([string]$employeeID)\r\n                    }\r\n                    Write-Information -Tags \"Audit\" -MessageData $log\r\n                }\r\n            }\r\n        }\r\n        catch {\r\n            Write-AFASErrorLog -ErrorObject $PSItem -System \"AFAS User\" -ActionMessage $actionMessage\r\n        }\r\n        #endregion AFAS User\r\n    }\r\n}\r\n#endregion AFAS\r\n","runInCloud":false}
 '@ 
 
 Invoke-HelloIDDelegatedForm -DelegatedFormName $delegatedFormName -DynamicFormGuid $dynamicFormGuid -AccessGroups $delegatedFormAccessGroupGuids -Categories $delegatedFormCategoryGuids -UseFaIcon "True" -FaIcon "fa fa-envelope" -task $tmpTask -returnObject ([Ref]$delegatedFormRef) 
