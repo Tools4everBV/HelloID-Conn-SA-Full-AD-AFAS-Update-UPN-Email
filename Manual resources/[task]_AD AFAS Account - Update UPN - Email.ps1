@@ -4,21 +4,25 @@ $blnmail = ($form.blnMail -eq "true" -or $form.blnMail -eq $true)
 $blnupn = ($form.blnUPN -eq "true" -or $form.blnUPN -eq $true)
 $newMailAddress = $form.newMail
 $newUserPrincipalName = $form.newUPN
+$employeeID = $user.employeeID
 $BaseUrl = $AFASBaseUrl
 $ClientId = $AFASClientId
 $ClientSecret = $AFASClientSecret
-$getConnector = "T4E_HelloID_Users_v2"
-$updateConnector = "KnEmployee"
-$filterfieldid = "Medewerker"
-$filtervalue = $user.employeeID # Has to match the AFAS value of the specified filter field ($filterfieldid)
+$getConnectorEmployees = "T4E_HelloID_Target_Employees"
+$getConnectorUsers = "T4E_HelloID_Target_Users"
+$updateConnectorEmployees = "KnEmployee"
+$updateConnectorUsers = "KnUser"
 
 # Set debug logging
 $VerbosePreference = "SilentlyContinue"
 $InformationPreference = "Continue"
 $WarningPreference = "Continue"
 
+# Enable TLS1.2
+[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+
 #region AFAS functions
-function Resolve-AFAS-ProfitError {
+function Resolve-AFASProfitError {
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)]
@@ -45,7 +49,6 @@ function Resolve-AFAS-ProfitError {
         }
         try {
             $errorDetailsObject = ($httpErrorObj.ErrorDetails | ConvertFrom-Json)
-
             if ($null -ne $errorDetailsObject.externalMessage) {
                 $httpErrorObj.FriendlyMessage = $errorDetailsObject.externalMessage
             }
@@ -60,6 +63,46 @@ function Resolve-AFAS-ProfitError {
     }
 }
 
+function Write-AFASErrorLog {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [object]
+        $ErrorObject,
+
+        [Parameter(Mandatory)]
+        [string]
+        $System,
+
+        [Parameter(Mandatory)]
+        [string]
+        $ActionMessage
+    )
+    if ($($ErrorObject.Exception.GetType().FullName -eq 'Microsoft.PowerShell.Commands.HttpResponseException') -or
+        $($ErrorObject.Exception.GetType().FullName -eq 'System.Net.WebException')) {
+        $errorObj = Resolve-AFASProfitError -ErrorObject $ErrorObject
+        $warningMessage = "Error at Line '$($errorObj.ScriptLineNumber)': $($errorObj.Line). Error: $($errorObj.ErrorDetails)"
+        $auditMessage = "Error $($ActionMessage). Error: $($errorObj.FriendlyMessage)"
+    }
+    else {
+        $warningMessage = "Error at Line '$($ErrorObject.InvocationInfo.ScriptLineNumber)': $($ErrorObject.InvocationInfo.Line). Error: $($ErrorObject.Exception.Message)"
+        $auditMessage = "Error $($ActionMessage). Error: $($ErrorObject.Exception.Message)"
+    }
+    $Log = @{
+        Action            = "UpdateAccount" # optional. ENUM (undefined = default)
+        System            = $System # optional (free format text)
+        Message           = $auditMessage # required (free format text)
+        IsError           = $true # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)
+        TargetDisplayName = $user.userPrincipalName # optional (free format text)
+        TargetIdentifier  = $user.ObjectGuid # optional (free format text)
+    }
+    Write-Information -Tags "Audit" -MessageData $Log
+    Write-Warning $warningMessage
+    Write-Error $auditMessage
+}
+#endregion AFAS functions
+
+#region AD
 try {
     $actionMessage = "updating AD attributes for user [$($user.userPrincipalName)] with objectguid [$($user.ObjectGuid)]"
 
@@ -129,336 +172,338 @@ catch {
 #endregion AD
 
 #region AFAS
-#AFAS Employee
-if (-not([string]::IsNullOrEmpty($user.employeeID))) {
-    # Used to connect to AFAS API endpoints
-
-    #Change mapping here
-    $accountEmployee = [PSCustomObject]@{
-        'AfasEmployee' = @{
-            'Element' = @{
-                'Objects' = @(
-                    @{
-                        'KnPerson' = @{
-                            'Element' = @{
-                                'Fields' = @{
-                                    # E-Mail werk  
-                                    'EmAd' = $newMailAddress
-                                }
-                            }
-                        }
-                    }
-                )
-            }
-        }
+if ([string]::IsNullOrEmpty($employeeID)) {
+    $Log = @{
+        Action            = "UpdateAccount" # optional. ENUM (undefined = default)
+        System            = "AFAS" # optional (free format text)
+        Message           = "Skipped update attributes [EmAd]/[Upn] of AFAS employee and user [$($user.userPrincipalName)]: employeeID is empty" # required (free format text)
+        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)
+        TargetDisplayName = $user.userPrincipalName # optional (free format text)
+        TargetIdentifier  = $user.ObjectGuid # optional (free format text)
     }
-
-    #$filterfieldid = "Medewerker"
-    #$filtervalue = $user.employeeID # Has to match the AFAS value of the specified filter field ($filterfieldid)
-
-    # Get current AFAS employee and verify if a user must be either [created], [updated and correlated] or just [correlated]
+    #send result back
+    Write-Information -Tags "Audit" -MessageData $log
+}
+elseif (-not ($blnmail -or $blnupn)) {
+    $Log = @{
+        Action            = "UpdateAccount" # optional. ENUM (undefined = default)
+        System            = "AFAS" # optional (free format text)
+        Message           = "Skipped update attributes [EmAd]/[Upn] of AFAS employee and user [$employeeID]: no change requested" # required (free format text)
+        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)
+        TargetDisplayName = $user.userPrincipalName # optional (free format text)
+        TargetIdentifier  = $user.ObjectGuid # optional (free format text)
+    }
+    #send result back
+    Write-Information -Tags "Audit" -MessageData $log
+}
+else {
+    #region AFAS authentication
+    $headers = $null
     try {
-        $actionMessage = "Querying AFAS employee with $($filterfieldid) $($filtervalue)"
-
-        # Obtain OAuth access token
-        $tokenUri = "$BaseUrl/oauth/token"
-        $tokenRequestBody = @{
-            grant_type    = 'client_credentials'
-            client_id     = $ClientId
-            client_secret = $ClientSecret
+        $actionMessage = "validating AFAS employee number [$employeeID]"
+        if ($employeeID -match '[,;]') {
+            throw "Employee number [$employeeID] contains a comma or semicolon, which cannot be used in AFAS filter values"
         }
-        $tokenResponse = Invoke-RestMethod -Method Post -Uri $tokenUri -Body $tokenRequestBody -ContentType 'application/x-www-form-urlencoded' -UseBasicParsing
 
+        $actionMessage = "retrieving AFAS OAuth access token"
+        $splatTokenParams = @{
+            Uri             = "$BaseUrl/oauth/token"
+            Method          = 'POST'
+            Body            = @{
+                grant_type    = 'client_credentials'
+                client_id     = $ClientId
+                client_secret = $ClientSecret
+            }
+            ContentType     = 'application/x-www-form-urlencoded'
+            UseBasicParsing = $true
+            ErrorAction     = 'Stop'
+            Verbose         = $false
+        }
+        $tokenResponse = Invoke-RestMethod @splatTokenParams
+
+        if ([String]::IsNullOrWhiteSpace([String]$tokenResponse.access_token)) {
+            throw 'OAuth token endpoint did not return an access_token.'
+        }
         if ([String]::IsNullOrWhiteSpace([String]$tokenResponse.token_type) -or ([String]$tokenResponse.token_type).ToLowerInvariant() -ne 'bearer') {
             throw "OAuth token endpoint returned an unexpected token_type [$($tokenResponse.token_type)]. Expected [Bearer]."
         }
-        
-        # Create authorization headers
-        $Headers = @{ Authorization = "$($tokenResponse.token_type) $($tokenResponse.access_token)" }
 
-        $splatWebRequest = @{
-            Uri             = $BaseUrl + "/connectors/" + $getConnector + "?filterfieldids=$filterfieldid&filtervalues=$filtervalue&operatortypes=1"
-            Headers         = $headers
-            Method          = 'GET'
-            ContentType     = "application/json;charset=utf-8"
-            UseBasicParsing = $true
-        }        
-        $currentAccount = (Invoke-RestMethod @splatWebRequest -Verbose:$false).rows
+        $headers = @{
+            Authorization = "$($tokenResponse.token_type) $($tokenResponse.access_token)"
+            IntegrationId = '45963_140664' # Fixed value - Tools4ever Partner Integration ID
+        }
+    }
+    catch {
+        Write-AFASErrorLog -ErrorObject $PSItem -System "AFAS" -ActionMessage $actionMessage
+    }
+    #endregion AFAS authentication
 
-        if ($null -eq $currentAccount.Medewerker) {
-            throw "No AFAS employee found with $($filterfieldid) $($filtervalue)"
-        }
-        # Check if current EmAd has a different value from mapped value. AFAS will throw an error when trying to update this with the same value
-        if ([string]$currentAccount.Email_werk -ne $accountEmployee.'AfasEmployee'.'Element'.Objects[0].'KnPerson'.'Element'.'Fields'.'EmAd' -and $null -ne $accountEmployee.'AfasEmployee'.'Element'.Objects[0].'KnPerson'.'Element'.'Fields'.'EmAd') {
-            $propertiesChanged += @('EmAd')
-        }
+    if ($null -ne $headers) {
+        #region AFAS Employee
+        if ($blnmail) {
+            try {
+                #Change mapping here
+                # The field ids of the GetConnector are equal to the AFAS field codes, so each field is compared with the GetConnector field with the same name.
+                # An empty value clears the field in AFAS. AFAS clears text fields with an empty string, not with JSON null.
+                $afasFields = [ordered]@{
+                    # E-Mail werk
+                    'EmAd' = [string]$newMailAddress
+                }
 
-        if ($propertiesChanged) {
-            $updateAction = 'Update'
-        }
-        else {
-            $updateAction = 'NoChanges'
-        }
+                $actionMessage = "querying AFAS employee [$employeeID]"
+                $splatQueryParams = @{
+                    Uri             = "$BaseUrl/connectors/$($getConnectorEmployees)?filterfieldids=EmId&filtervalues=$([uri]::EscapeDataString($employeeID))&operatortypes=1"
+                    Headers         = $headers
+                    Method          = 'GET'
+                    ContentType     = 'application/json;charset=utf-8'
+                    UseBasicParsing = $true
+                    ErrorAction     = 'Stop'
+                    Verbose         = $false
+                }
+                $currentAccount = @((Invoke-RestMethod @splatQueryParams).rows)
 
-        # Update AFAS Employee
-        switch ($updateAction) {
-            'Update' {
-                $actionmessage = "updating AFAS employee [$($user.EmployeeID)] attributes [EmAd] from [$($currentAccount.Email_werk)] to [$newMailAddress] and/or [Upn] from [$($currentAccount.Upn)] to [$newUserPrincipalName]."
-                # Create custom account object for update
-                $updateAccount = [PSCustomObject]@{
-                    'AfasEmployee' = @{
-                        'Element' = @{
-                            '@EmId'   = $currentAccount.Medewerker
-                            'Objects' = @(@{
-                                    'KnPerson' = @{
-                                        'Element' = @{
-                                            'Fields' = @{
-                                                # Zoek op BcCo (Persoons-ID)
-                                                'MatchPer' = 0
-                                                # Nummer
-                                                'BcCo'     = $currentAccount.Persoonsnummer
+                if ($currentAccount.Count -eq 0) {
+                    throw "No AFAS employee found with EmId [$employeeID]. The employee may not exist or is out of scope of GetConnector [$getConnectorEmployees]"
+                }
+                elseif ($currentAccount.Count -gt 1) {
+                    throw "Multiple AFAS employees found with EmId [$employeeID]. GetConnector [$getConnectorEmployees] must return a single row per employee"
+                }
+                $currentAccount = $currentAccount[0]
+
+                if ([string]::IsNullOrWhiteSpace([string]$currentAccount.BcCo)) {
+                    throw "AFAS employee [$employeeID] is missing required person number [BcCo]. Verify the output of GetConnector [$getConnectorEmployees]"
+                }
+
+                # Compare the mapped values with the current AFAS values. Only changed fields are sent. AFAS returns empty fields as null, which compares as an empty string.
+                $propertiesChanged = [System.Collections.Generic.List[object]]::new()
+                foreach ($fieldName in $afasFields.Keys) {
+                    $currentProperty = $currentAccount.PSObject.Properties[$fieldName]
+                    if ($null -eq $currentProperty) {
+                        throw "Field [$fieldName] is not available in GetConnector [$getConnectorEmployees]. Add the field with the AFAS field code as field id"
+                    }
+                    if ([string]$currentProperty.Value -ne $afasFields[$fieldName]) {
+                        $propertiesChanged.Add([PSCustomObject]@{
+                                Name     = $fieldName
+                                OldValue = [string]$currentProperty.Value
+                                Value    = $afasFields[$fieldName]
+                            })
+                    }
+                }
+
+                if ($propertiesChanged.Count -gt 0) {
+                    $actionMessage = "updating AFAS employee [$employeeID]"
+                    Write-Information "Account property(s) required to update: [$($propertiesChanged.Name -join ',')]"
+
+                    $personFields = [ordered]@{
+                        # Zoek op BcCo (Persoons-ID)
+                        'MatchPer' = 0
+                        # Nummer
+                        'BcCo'     = $currentAccount.BcCo
+                    }
+                    foreach ($property in $propertiesChanged) {
+                        $personFields[$property.Name] = $property.Value
+                    }
+
+                    $updateAccount = [PSCustomObject]@{
+                        'AfasEmployee' = @{
+                            'Element' = [ordered]@{
+                                '@EmId'   = $currentAccount.EmId
+                                'Objects' = @(
+                                    @{
+                                        'KnPerson' = @{
+                                            'Element' = @{
+                                                'Fields' = $personFields
                                             }
                                         }
                                     }
-                                })
-                        }
-                    }
-                }
-                if ('EmAd' -in $propertiesChanged) {
-                    # E-mail werk
-                    $updateAccount.'AfasEmployee'.'Element'.Objects[0].'KnPerson'.'Element'.'Fields'.'EmAd' = $accountEmployee.'AfasEmployee'.'Element'.Objects[0].'KnPerson'.'Element'.'Fields'.'EmAd'
-
-                    $body = ($updateAccount | ConvertTo-Json -Depth 10)
-                    $splatWebRequest = @{
-                        Uri             = $BaseUrl + "/connectors/" + $updateConnector
-                        Headers         = $headers
-                        Method          = 'PUT'
-                        Body            = ([System.Text.Encoding]::UTF8.GetBytes($body))
-                        ContentType     = "application/json;charset=utf-8"
-                        UseBasicParsing = $true
-                    }
-
-                    $null = Invoke-RestMethod @splatWebRequest -Verbose:$false
-                    $Log = @{
-                        Action            = "UpdateAccount" # optional. ENUM (undefined = default) 
-                        System            = "AFAS Employee" # optional (free format text) 
-                        Message           = "Successfully updated attribute [EmAd] of AFAS employee [$($user.employeeID)] from [$($currentAccount.Email_werk)] to [$newMailAddress]" # required (free format text) 
-                        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error) 
-                        TargetDisplayName = $user.userPrincipalName # optional (free format text) 
-                        TargetIdentifier  = $user.ObjectGuid # optional (free format text) 
-                    }
-                    #send result back  
-                    Write-Information -Tags "Audit" -MessageData $log  
-                }
-
-                break
-            }
-            'NoChanges' {
-                $Log = @{
-                    Action            = "UpdateAccount" # optional. ENUM (undefined = default) 
-                    System            = "AFAS Employee" # optional (free format text) 
-                    Message           = "Successfully checked attributes [EmAd] and [Upn] of AFAS employee [$($user.employeeID)]: [EmAd] [$($currentAccount.Email_werk)] equals [$newMailAddress] and [Upn] [$($currentAccount.Upn)] equals [$newUserPrincipalName]; no changes needed" # required (free format text) 
-                    IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error) 
-                    TargetDisplayName = $user.userPrincipalName # optional (free format text) 
-                    TargetIdentifier  = $user.ObjectGuid # optional (free format text) 
-                }
-                #send result back  
-                Write-Information -Tags "Audit" -MessageData $log  
-                break
-            }
-        }
-    }
-    catch {
-        $ex = $PSItem
-        if ($($ex.Exception.GetType().FullName -eq 'Microsoft.PowerShell.Commands.HttpResponseException') -or
-            $($ex.Exception.GetType().FullName -eq 'System.Net.WebException')) {
-            $errorObj = Resolve-AFAS-ProfitError -ErrorObject $ex
-            $warningMessage = "Error at Line '$($errorObj.ScriptLineNumber)': $($errorObj.Line). Error: $($errorObj.ErrorDetails)"
-            $auditMessage = "Error $($actionMessage). Error: $($errorObj.FriendlyMessage)"
-        }
-        else {
-            $warningMessage = "Error at Line '$($ex.InvocationInfo.ScriptLineNumber)': $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)"
-            $auditMessage = "Error $($actionMessage). Error: $($ex.Exception.Message)"
-        }
-        $log = @{
-            Action            = "UpdateAccount" # optional. ENUM (undefined = default) 
-            System            = "AFAS" # optional (free format text) 
-            Message           = $auditMessage # required (free format text) 
-            IsError           = $true # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error) 
-            TargetDisplayName = $displayName # optional (free format text) 
-            TargetIdentifier  = $([string]$employeeID) # optional (free format text) 
-        }
-        Write-Information -Tags "Audit" -MessageData $log
-        Write-Warning $warningMessage
-        Write-Error $auditMessage
-        # exit # use when using multiple try/catch and the script must stop
-    }
-}
-else {
-    $Log = @{
-        Action            = "UpdateAccount" # optional. ENUM (undefined = default) 
-        System            = "AFAS Employee" # optional (free format text) 
-        Message           = "Skipped update attributes [EmAd] to [$newMailAddress] of AFAS employee [$($user.employeeID)]: employeeID is empty" # required (free format text) 
-        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error) 
-        TargetDisplayName = $user.userPrincipalName # optional (free format text) 
-        TargetIdentifier  = $user.ObjectGuid # optional (free format text)
-    }
-    #send result back  
-    Write-Information -Tags "Audit" -MessageData $log 
-}
-
-#AFAS User
-if (-not([string]::IsNullOrEmpty($user.employeeID))) {
-    # Used to connect to AFAS API endpoints
-    try {
-        $actionMessage = "Querying AFAS employee with $($filterfieldid) $($filtervalue)"
-
-        # Obtain OAuth access token
-        $tokenUri = "$BaseUrl/oauth/token"
-        $tokenRequestBody = @{
-            grant_type    = 'client_credentials'
-            client_id     = $ClientId
-            client_secret = $ClientSecret
-        }
-        $tokenResponse = Invoke-RestMethod -Method Post -Uri $tokenUri -Body $tokenRequestBody -ContentType 'application/x-www-form-urlencoded' -UseBasicParsing
-
-        if ([String]::IsNullOrWhiteSpace([String]$tokenResponse.token_type) -or ([String]$tokenResponse.token_type).ToLowerInvariant() -ne 'bearer') {
-            throw "OAuth token endpoint returned an unexpected token_type [$($tokenResponse.token_type)]. Expected [Bearer]."
-        }
-        
-        # Create authorization headers
-        $Headers = @{ Authorization = "$($tokenResponse.token_type) $($tokenResponse.access_token)" }
-
-        $splatWebRequest = @{
-            Uri             = $BaseUrl + "/connectors/" + $getConnector + "?filterfieldids=$filterfieldid&filtervalues=$filtervalue&operatortypes=1"
-            Headers         = $Headers
-            Method          = 'GET'
-            ContentType     = "application/json;charset=utf-8"
-            UseBasicParsing = $true
-        }
-        $currentAccount = (Invoke-RestMethod @splatWebRequest -Verbose:$false).rows
-
-        if ($null -eq $currentAccount.Medewerker) {
-            throw "No AFAS employee found with $($filterfieldid) $($filtervalue)"
-        }
-
-        $propertiesChanged = @()
-
-        if (-not [string]::IsNullOrEmpty($newMailAddress) -and [string]$currentAccount.Email_werk_gebruiker -ne $newMailAddress) {
-            $propertiesChanged += @('EmAd')
-        }
-        if (-not [string]::IsNullOrEmpty($newUserPrincipalName) -and [string]$currentAccount.Upn -ne $newUserPrincipalName) {
-            $propertiesChanged += @('Upn')
-        }
-
-        if ($propertiesChanged) {
-            $updateAction = 'Update'
-        }
-        else {
-            $updateAction = 'NoChanges'
-        }
-
-        # Update AFAS User
-        switch ($updateAction) {
-            'Update' {
-                $actionmessage = "updating AFAS user [$($user.EmployeeID)] attributes [EmAd] from [$($currentAccount.Email_werk_gebruiker)] to [$newMailAddress] and/or [Upn] from [$($currentAccount.Upn)] to [$newUserPrincipalName]."
-
-                $updateAccount = [PSCustomObject]@{
-                    'KnUser' = @{
-                        'Element' = @{
-                            # Gebruiker
-                            '@UsId'  = $currentAccount.Gebruiker
-                            'Fields' = @{
-                                # Mutatie code
-                                'MtCd' = 1
-                                # Omschrijving
-                                "Nm"   = $currentAccount.DisplayName
+                                )
                             }
                         }
                     }
-                }
 
-                if ('EmAd' -in $propertiesChanged) {
-                    # E-mail werk
-                    $updateAccount.'KnUser'.'Element'.'Fields'.'EmAd' = $newMailAddress
-                }
+                    $body = ($updateAccount | ConvertTo-Json -Depth 10)
+                    $splatUpdateParams = @{
+                        Uri             = "$BaseUrl/connectors/$updateConnectorEmployees"
+                        Headers         = $headers
+                        Method          = 'PUT'
+                        Body            = ([System.Text.Encoding]::UTF8.GetBytes($body))
+                        ContentType     = 'application/json;charset=utf-8'
+                        UseBasicParsing = $true
+                        ErrorAction     = 'Stop'
+                        Verbose         = $false
+                    }
+                    $null = Invoke-RestMethod @splatUpdateParams
 
-                if ('Upn' -in $propertiesChanged) {
-                    # UPN
-                    $updateAccount.'KnUser'.'Element'.'Fields'.'Upn' = $newUserPrincipalName
+                    $Log = @{
+                        Action            = "UpdateAccount" # optional. ENUM (undefined = default)
+                        System            = "AFAS Employee" # optional (free format text)
+                        Message           = "Successfully updated AFAS employee [$employeeID] attributes $(($propertiesChanged | ForEach-Object { "[$($_.Name)] from [$($_.OldValue)] to [$($_.Value)]" }) -join ' and ')" # required (free format text)
+                        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)
+                        TargetDisplayName = $user.userPrincipalName # optional (free format text)
+                        TargetIdentifier  = $user.ObjectGuid # optional (free format text)
+                    }
+                    #send result back
+                    Write-Information -Tags "Audit" -MessageData $log
                 }
-
-                $body = ($updateAccount | ConvertTo-Json -Depth 10)
-                $splatWebRequest = @{
-                    Uri             = $BaseUrl + "/connectors/KnUser"
-                    Headers         = $Headers
-                    Method          = 'PUT'
-                    Body            = ([System.Text.Encoding]::UTF8.GetBytes($body))
-                    ContentType     = "application/json;charset=utf-8"
-                    UseBasicParsing = $true
+                else {
+                    $Log = @{
+                        Action            = "UpdateAccount" # optional. ENUM (undefined = default)
+                        System            = "AFAS Employee" # optional (free format text)
+                        Message           = "Successfully checked AFAS employee [$employeeID] attributes $(($afasFields.Keys | ForEach-Object { "[$_] [$($afasFields[$_])]" }) -join ' and '), no changes needed" # required (free format text)
+                        IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)
+                        TargetDisplayName = $user.userPrincipalName # optional (free format text)
+                        TargetIdentifier  = $user.ObjectGuid # optional (free format text)
+                    }
+                    #send result back
+                    Write-Information -Tags "Audit" -MessageData $log
                 }
-
-                $null = Invoke-RestMethod @splatWebRequest -Verbose:$false
-
-                $Log = @{
-                    Action            = "UpdateAccount"
-                    System            = "AFAS User"
-                    Message           = "Successfully updated AFAS user [$($user.employeeID)] attributes [EmAd] from [$($currentAccount.Email_werk_gebruiker)] to [$newMailAddress] and/or [userPrincipalName] from [$($currentAccount.Upn)] to [$newUserPrincipalName]"
-                    IsError           = $false
-                    TargetDisplayName = $user.userPrincipalName
-                    TargetIdentifier  = $user.ObjectGuid
-                }
-                Write-Information -Tags "Audit" -MessageData $log
-                break
             }
-            'NoChanges' {
-                $Log = @{
-                    Action            = "UpdateAccount"
-                    System            = "AFAS User"
-                    Message           = "Successfully checked attributes [EmAd] and [Upn] of AFAS user [$($user.employeeID)]: [EmAd] [$($currentAccount.Email_werk_gebruiker)] equals [$newMailAddress] and [Upn] [$($currentAccount.Upn)] equals [$newUserPrincipalName]; no changes needed"
-                    IsError           = $false
-                    TargetDisplayName = $user.userPrincipalName
-                    TargetIdentifier  = $user.ObjectGuid
-                }
-                Write-Information -Tags "Audit" -MessageData $log
-                break
+            catch {
+                Write-AFASErrorLog -ErrorObject $PSItem -System "AFAS Employee" -ActionMessage $actionMessage
             }
-        }
-    }
-    catch {
-        $ex = $PSItem
-        if ($($ex.Exception.GetType().FullName -eq 'Microsoft.PowerShell.Commands.HttpResponseException') -or
-            $($ex.Exception.GetType().FullName -eq 'System.Net.WebException')) {
-            $errorObj = Resolve-AFAS-ProfitError -ErrorObject $ex
-            $warningMessage = "Error at Line '$($errorObj.ScriptLineNumber)': $($errorObj.Line). Error: $($errorObj.ErrorDetails)"
-            $auditMessage = "Error $($actionMessage). Error: $($errorObj.FriendlyMessage)"
         }
         else {
-            $warningMessage = "Error at Line '$($ex.InvocationInfo.ScriptLineNumber)': $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)"
-            $auditMessage = "Error $($actionMessage). Error: $($ex.Exception.Message)"
+            $Log = @{
+                Action            = "UpdateAccount" # optional. ENUM (undefined = default)
+                System            = "AFAS Employee" # optional (free format text)
+                Message           = "Skipped update attribute [EmAd] of AFAS employee [$employeeID]: mail change not requested" # required (free format text)
+                IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)
+                TargetDisplayName = $user.userPrincipalName # optional (free format text)
+                TargetIdentifier  = $user.ObjectGuid # optional (free format text)
+            }
+            #send result back
+            Write-Information -Tags "Audit" -MessageData $log
         }
+        #endregion AFAS Employee
 
-        $Log = @{
-            Action            = "UpdateAccount"
-            System            = "AFAS User"
-            Message           = "Error $($actionMessage). Error Message: $auditMessage"
-            IsError           = $true
-            TargetDisplayName = $user.userPrincipalName
-            TargetIdentifier  = $user.ObjectGuid
+        #region AFAS User
+        try {
+            #Change mapping here
+            # The field ids of the GetConnector are equal to the AFAS field codes, so each field is compared with the GetConnector field with the same name.
+            $afasUserFields = [ordered]@{}
+            if ($blnmail) {
+                # E-mail werk
+                $afasUserFields['EmAd'] = [string]$newMailAddress
+            }
+            if ($blnupn) {
+                # UPN
+                $afasUserFields['Upn'] = [string]$newUserPrincipalName
+            }
+
+            $actionMessage = "querying AFAS user of employee [$employeeID]"
+            $notEmptyFilterValue = [uri]::EscapeDataString('[is niet leeg]')
+            $splatQueryParams = @{
+                Uri             = "$BaseUrl/connectors/$($getConnectorUsers)?filterfieldids=EmId,BcCo&filtervalues=$([uri]::EscapeDataString($employeeID)),$notEmptyFilterValue&operatortypes=1,9"
+                Headers         = $headers
+                Method          = 'GET'
+                ContentType     = 'application/json;charset=utf-8'
+                UseBasicParsing = $true
+                ErrorAction     = 'Stop'
+                Verbose         = $false
+            }
+            $currentUser = @((Invoke-RestMethod @splatQueryParams).rows)
+
+            if ($currentUser.Count -eq 0) {
+                throw "No AFAS employee found with EmId [$employeeID]. The employee may not exist or is out of scope of GetConnector [$getConnectorUsers]"
+            }
+            elseif ($currentUser.Count -gt 1) {
+                throw "Multiple AFAS users found for employee [$employeeID]: [$(@($currentUser.UsId) -join ', ')]"
+            }
+            $currentUser = $currentUser[0]
+
+            if ([string]::IsNullOrWhiteSpace([string]$currentUser.UsId)) {
+                $Log = @{
+                    Action            = "UpdateAccount" # optional. ENUM (undefined = default)
+                    System            = "AFAS User" # optional (free format text)
+                    Message           = "Skipped update attributes [$($afasUserFields.Keys -join ',')] of AFAS user of employee [$employeeID]: employee has no AFAS user" # required (free format text)
+                    IsError           = $false # optional. Elastic reporting purposes only. (default = $false. $true = Executed action returned an error)
+                    TargetDisplayName = $user.userPrincipalName # optional (free format text)
+                    TargetIdentifier  = $user.ObjectGuid # optional (free format text)
+                }
+                #send result back
+                Write-Information -Tags "Audit" -MessageData $log
+            }
+            else {
+                # Compare the mapped values with the current AFAS values. Only changed fields are sent. AFAS returns empty fields as null, which compares as an empty string.
+                $propertiesChanged = [System.Collections.Generic.List[object]]::new()
+                foreach ($fieldName in $afasUserFields.Keys) {
+                    $currentProperty = $currentUser.PSObject.Properties[$fieldName]
+                    if ($null -eq $currentProperty) {
+                        throw "Field [$fieldName] is not available in GetConnector [$getConnectorUsers]. Add the field with the AFAS field code as field id"
+                    }
+                    if ([string]$currentProperty.Value -ne $afasUserFields[$fieldName]) {
+                        $propertiesChanged.Add([PSCustomObject]@{
+                                Name     = $fieldName
+                                OldValue = [string]$currentProperty.Value
+                                Value    = $afasUserFields[$fieldName]
+                            })
+                    }
+                }
+
+                if ($propertiesChanged.Count -gt 0) {
+                    $actionMessage = "updating AFAS user [$($currentUser.UsId)]"
+                    Write-Information "Account property(s) required to update: [$($propertiesChanged.Name -join ',')]"
+
+                    $userFields = [ordered]@{
+                        # Mutatie code
+                        'MtCd' = 1
+                        # Omschrijving, mandatory. Fall back to UsId when AFAS has no name on file.
+                        'Nm'   = if ([string]::IsNullOrWhiteSpace([string]$currentUser.Nm)) { $currentUser.UsId } else { $currentUser.Nm }
+                    }
+                    foreach ($property in $propertiesChanged) {
+                        $userFields[$property.Name] = $property.Value
+                    }
+
+                    $updateAccount = [PSCustomObject]@{
+                        'KnUser' = @{
+                            'Element' = [ordered]@{
+                                # Gebruiker
+                                '@UsId'  = $currentUser.UsId
+                                'Fields' = $userFields
+                            }
+                        }
+                    }
+
+                    $body = ($updateAccount | ConvertTo-Json -Depth 10)
+                    $splatUpdateParams = @{
+                        Uri             = "$BaseUrl/connectors/$updateConnectorUsers"
+                        Headers         = $headers
+                        Method          = 'PUT'
+                        Body            = ([System.Text.Encoding]::UTF8.GetBytes($body))
+                        ContentType     = 'application/json;charset=utf-8'
+                        UseBasicParsing = $true
+                        ErrorAction     = 'Stop'
+                        Verbose         = $false
+                    }
+                    $null = Invoke-RestMethod @splatUpdateParams
+
+                    $Log = @{
+                        Action            = "UpdateAccount"
+                        System            = "AFAS User"
+                        Message           = "Successfully updated AFAS user [$($currentUser.UsId)] attributes $(($propertiesChanged | ForEach-Object { "[$($_.Name)] from [$($_.OldValue)] to [$($_.Value)]" }) -join ' and ')"
+                        IsError           = $false
+                        TargetDisplayName = $user.userPrincipalName
+                        TargetIdentifier  = $user.ObjectGuid
+                    }
+                    Write-Information -Tags "Audit" -MessageData $log
+                }
+                else {
+                    $Log = @{
+                        Action            = "UpdateAccount"
+                        System            = "AFAS User"
+                        Message           = "Successfully checked AFAS user [$($currentUser.UsId)] attributes $(($afasUserFields.Keys | ForEach-Object { "[$_] [$($afasUserFields[$_])]" }) -join ' and '), no changes needed"
+                        IsError           = $false
+                        TargetDisplayName = $user.userPrincipalName
+                        TargetIdentifier  = $user.ObjectGuid
+                    }
+                    Write-Information -Tags "Audit" -MessageData $log
+                }
+            }
         }
-        Write-Information -Tags "Audit" -MessageData $log
-        Write-Warning $warningMessage
-        Write-Error $auditMessage
+        catch {
+            Write-AFASErrorLog -ErrorObject $PSItem -System "AFAS User" -ActionMessage $actionMessage
+        }
+        #endregion AFAS User
     }
 }
-else {
-    $Log = @{
-        Action            = "UpdateAccount"
-        System            = "AFAS User"
-        Message           = "Skipped update attributes [EmAd]/[Upn] of AFAS user [$($user.employeeID)]: employeeID is empty"
-        IsError           = $false
-        TargetDisplayName = $user.userPrincipalName
-        TargetIdentifier  = $user.ObjectGuid
-    }
-    Write-Information -Tags "Audit" -MessageData $log
-}
+#endregion AFAS
