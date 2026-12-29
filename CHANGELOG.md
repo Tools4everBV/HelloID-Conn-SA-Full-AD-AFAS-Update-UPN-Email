@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com), and this project adheres to [Semantic Versioning](https://semver.org).
 
+## [4.0.0] - 2026-11-26
+
+> [!IMPORTANT]
+> Import the new GetConnector(s) in AFAS Profit and give the App Connector access before updating the task script. See the README for the required GetConnector(s).
+
+### Added
+- Added validation of the employee number: a value with a comma or semicolon is rejected, because AFAS uses these characters to separate filter values.
+- Added a check on an empty `access_token` in the OAuth token response.
+- Added the AFAS request header `IntegrationId`, which was missing in this task.
+
+### Changed
+- Changed the AFAS GetConnector to `T4E_HelloID_Target_Employees` of [HelloID-Conn-Prov-Target-AFAS-Profit-Employees](https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-AFAS-Profit-Employees) (breaking: replaces `T4E_HelloID_Users_v2`). The employee is queried on `EmId` and the field ids are equal to the AFAS field codes.
+- Changed the AFAS update to only send changed fields and to clear a field with an empty string when the new value is empty.
+- Changed AFAS error handling: the task fails with a clear message when no employee or multiple employees are found, or when the person number (`BcCo`) or a mapped field is missing in the GetConnector.
+- Changed the AFAS user lookup to the GetConnector `T4E_HelloID_Target_Users` of [HelloID-Conn-Prov-Target-AFAS-Profit-Users](https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-AFAS-Profit-Users) (breaking). The AFAS user is skipped when the employee has no user (`UsId`).
+- Changed the AFAS update so `EmAd` is only updated when the mail change is requested and `Upn` only when the UPN change is requested.
+- Changed the AFAS OAuth token to be requested once for both the employee and the user update.
+- Changed the task script to the structure of HelloID-Conn-SA-Full-EntraID-AFAS-Update-UPN-Mail: a header, an init region with all global and form variables, a functions region and one region per system, with the same AFAS region in all AFAS tasks.
+- Changed the AD update to one `Set-ADUser` call for UPN and mail, which stops on an error.
+- Changed the datasource scripts to the same structure as the task script.
+- Changed the uniqueness validation to skip the AD search when nothing has to be validated.
+- Changed the uniqueness validation to return Invalid when the UPN or email is not changed, is empty, or when no change is selected, like the Entra ID version. The comparison is case-sensitive, so a change of only the casing is allowed.
+- Changed the comparison with the current AFAS values to be case-sensitive, so a change of only the casing is sent to AFAS.
+
+### Fixed
+- The uniqueness validation did not detect a conflicting `ProxyAddresses` value, because `ProxyAddresses` was not retrieved and an undefined variable was compared.
+- The AD lookup datasource logged an undefined search query.
+
 ## [3.0.1] - 2026-11-17
 
 ### Fixed

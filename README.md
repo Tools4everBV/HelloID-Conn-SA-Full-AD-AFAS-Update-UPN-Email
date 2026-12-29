@@ -1,5 +1,8 @@
 # HelloID-Conn-SA-Full-AD-AFAS-Update-UPN-Email
 
+> [!WARNING]
+> Version 3.0.0 contains a different authentication method. The migration runbook can be found here: [issue #7](https://github.com/Tools4everBV/HelloID-Conn-SA-Full-AD-AFAS-Update-UPN-Email/issues/7).
+
 | :information_source: Information                                                                                                                                                                                                                                                                                                                                                          |
 |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | This repository contains the connector and configuration code only. The implementer is responsible for acquiring the connection details such as username, password, certificate, etc. You might even need to sign a contract or agreement with the supplier before implementing this connector. Please contact the client's application manager to coordinate the connector requirements. |
@@ -41,8 +44,10 @@ Ensure AFAS Profit is configured with:
   - ClientId
   - ClientSecret
 - Loaded AFAS GetConnector:
-  - Tools4ever - HelloID - T4E_HelloID_Users_v2.gcn
+  - Tools4ever - HelloID - T4E_HelloID_Target_Employees.gcn
   - https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-AFAS-Profit-Employees
+  - Tools4ever - HelloID - T4E_HelloID_Target_Users.gcn
+  - https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-AFAS-Profit-Users
 - Built-in Profit update connectors:
   - KnEmployee
   - KnUser
@@ -94,13 +99,14 @@ The following user-defined variables are used by the connector and should be con
 
 The following operations are used by the connector:
 
-| Operation                                     | Purpose                                                    |
-|-----------------------------------------------|------------------------------------------------------------|
-| Active Directory (Get-ADUser)                 | Search and retrieve Active Directory users                 |
-| Active Directory (Set-ADUser)                 | Update UserPrincipalName, EmailAddress, and ProxyAddresses |
-| {AFASBaseUrl}/connectors/T4E_HelloID_Users_v2 | Retrieve AFAS employee information                         |
-| {AFASBaseUrl}/connectors/KnEmployee           | Update AFAS employee EmAd                                  |
-| {AFASBaseUrl}/connectors/KnUser               | Update AFAS user EmAd and/or Upn                           |
+| Operation                                             | Purpose                                                    |
+|-------------------------------------------------------|------------------------------------------------------------|
+| Active Directory (Get-ADUser)                         | Search and retrieve Active Directory users                 |
+| Active Directory (Set-ADUser)                         | Update UserPrincipalName, EmailAddress, and ProxyAddresses |
+| {AFASBaseUrl}/connectors/T4E_HelloID_Target_Employees | Retrieve AFAS employee information                         |
+| {AFASBaseUrl}/connectors/T4E_HelloID_Target_Users     | Retrieve AFAS user information                             |
+| {AFASBaseUrl}/connectors/KnEmployee                   | Update AFAS employee EmAd                                  |
+| {AFASBaseUrl}/connectors/KnUser                       | Update AFAS user EmAd and/or Upn                           |
 
 ### API and cmdlet documentation
 
