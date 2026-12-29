@@ -30,6 +30,12 @@ All notable changes to this project will be documented in this file. The format 
 - The uniqueness validation did not detect a conflicting `ProxyAddresses` value, because `ProxyAddresses` was not retrieved and an undefined variable was compared.
 - The AD lookup datasource logged an undefined search query.
 
+## [3.0.1] - 2026-11-17
+
+### Fixed
+
+- Boolean values (`blnMail`, `blnUPN`) are now checked for null or empty before `[System.Convert]::ToBoolean()`, so a switch that was not touched in the form no longer causes an error
+
 ## [3.0.0] - 2026-09-29
 
 ### Changed

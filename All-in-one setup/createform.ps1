@@ -470,9 +470,9 @@ $adObjectGuid = $dataSource.user.ObjectGuid
 $upnCurrent = $dataSource.user.UserPrincipalName
 $mailCurrent = $dataSource.user.mail
 
-$changeUpn = [System.Convert]::ToBoolean($dataSource.blnUPN)
+$changeUpn = if ([string]::IsNullOrWhiteSpace($dataSource.blnUPN)) { $false } else { [System.Convert]::ToBoolean($dataSource.blnUPN) }
 $upnNew = $dataSource.newUPN
-$changeMail = [System.Convert]::ToBoolean($dataSource.blnMail)
+$changeMail = if ([string]::IsNullOrWhiteSpace($dataSource.blnMail)) { $false } else { [System.Convert]::ToBoolean($dataSource.blnMail) }
 $mailNew = $dataSource.newMail
 
 # Properties to select from Active Directory
